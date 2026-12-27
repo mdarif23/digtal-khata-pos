@@ -184,6 +184,11 @@ export async function status(header?: string) {
     ).rowCount;
   const pricing = !!shift && pricingEnabled() && ["pos.view","pos.create_sale","products.view"].every(p=>s.permissions.includes(p));
   return { shift, drawers, offline, advanced:advancedEnabled(),
+    ...(env.androidHardware && { hardware: {
+      receipt: s.permissions.includes("pos.create_sale"),
+      label: s.permissions.includes("products.view") && s.permissions.includes("products.print_labels"),
+      drawer: !env.drawerPaused && s.permissions.includes("pos.create_sale") && s.permissions.includes("cash_drawer.open"),
+    }}),
     ...await registerCountStatus(s.businessId, shift?.id),
     quickKeys:!!shift && advancedEnabled() && ["pos.view","products.view","pos.create_sale"].every(p=>s.permissions.includes(p)),
     priceOverride: advancedEnabled() && pricingEnabled() && s.permissions.includes("pricing.price_override"),
@@ -280,7 +285,7 @@ export async function customer(header:string|undefined,input:unknown) {
   return item;
 }
 
-function trackingEnabled(s: Till) {
+export function trackingEnabled(s: Till) {
   return env.androidTracking && !env.syncEnabled && s.permissions.includes("inventory.view");
 }
 

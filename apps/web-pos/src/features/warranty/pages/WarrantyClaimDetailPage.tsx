@@ -14,6 +14,7 @@ import {
   useAddWarrantyClaimNote,
   useWarrantyClaimDetail,
 } from "../hooks/useWarrantyClaims";
+import { formatBusinessDate } from "@/lib/businessDay";
 import { formatCurrency, formatDate, formatDateTime } from "@/lib/format";
 import { WarrantyDataTable } from "../components/table/WarrantyDataTable";
 import { WarrantyStatusBadge } from "../components/WarrantyStatusBadge";
@@ -289,7 +290,7 @@ export function WarrantyClaimDetailPage() {
             />
             <Fact
               label="Validity"
-              value={`${formatDate(detail.warrantyStartDate)} → ${formatDate(detail.warrantyExpiryDate)}`}
+              value={`${formatBusinessDate(detail.warrantyStartDate, detail.timezone)} → ${formatBusinessDate(detail.warrantyExpiryDate, detail.timezone)}`}
             />
             <Fact
               label="Warranty status"
@@ -311,7 +312,7 @@ export function WarrantyClaimDetailPage() {
           </CardHeader>
           <CardContent>
             <Fact label="Claim type" value={claim.claimType.replace(/_/g, " ")} />
-            <Fact label="Received on" value={formatDate(claim.receivedDate)} />
+            <Fact label="Received on" value={formatDate(detail.receivedDay ? `${detail.receivedDay}T00:00:00` : claim.receivedDate)} />
             <Fact
               label="Repair cost"
               value={claim.repairCost ? formatCurrency(claim.repairCost) : "—"}

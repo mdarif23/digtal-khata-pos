@@ -5,7 +5,7 @@ import { sales } from "../../db/schema/sales.js";
 import { getBusinessTimezone, todayForBusiness } from "../../services/ledger.js";
 import { recordAuditInTx } from "../../services/audit.js";
 import { attributedCustomerSql, identityJoinsSql } from "../customerIntelligence/customerAnalytics.js";
-import { merchandiseRevenueSql, netRefundSql } from "../sales/sales.reportingAmounts.js";
+import { merchandiseRevenueSql, netRefundSql } from "../../utils/salesReportingAmounts.js";
 import type { Tx } from "../../services/audit.js";
 
 /** Evaluate the original first purchase using the same identities and merchandise basis as CRM. */

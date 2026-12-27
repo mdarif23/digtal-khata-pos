@@ -20,7 +20,7 @@ import { getErrorMessage } from "@/utils/getErrorMessage";
 import { usePermissions } from "@/hooks/usePermissions";
 import { useWarrantiesList } from "../hooks/useWarranties";
 import { useDebouncedValue } from "../hooks/useDebouncedValue";
-import { formatDate } from "@/lib/format";
+import { formatBusinessDate } from "@/lib/businessDay";
 import { WarrantyDataTable } from "../components/table/WarrantyDataTable";
 import { WarrantyStatusBadge } from "../components/WarrantyStatusBadge";
 import { ClaimCreationDialog } from "../components/ClaimCreationDialog";
@@ -162,7 +162,7 @@ export function WarrantyRegistryPage() {
               {durationLabel(row.original.duration, row.original.durationUnit)}
             </p>
             <p className="text-muted-foreground">
-              Ends {formatDate(row.original.expiryDate)}
+              Ends {formatBusinessDate(row.original.expiryDate, row.original.timezone)}
             </p>
           </div>
         ),

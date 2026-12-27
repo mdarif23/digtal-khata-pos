@@ -40,11 +40,11 @@ interface RealtimeState {
   stop: () => void;
 }
 
-let source: EventSource | null = null;
-let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-let backoffMs = 2_000;
+// Own the whole ticket -> stream -> retry lifetime. Cleanup can run before
+// the first ticket arrives (including StrictMode's development remount).
+let lifetime: AbortController | null = null;
 
-export const useRealtimeStore = create<RealtimeState>()((set, get) => ({
+export const useRealtimeStore = create<RealtimeState>()((set) => ({
   connected: false,
   stockRevision: 0,
   holdsRevision: 0,
@@ -55,30 +55,47 @@ export const useRealtimeStore = create<RealtimeState>()((set, get) => ({
   terminalRevision: 0,
 
   start: () => {
-    if (source) return;
-    void connect(set);
+    if (lifetime) return;
+    lifetime = new AbortController();
+    void connect(set, lifetime.signal, 2_000);
   },
 
   stop: () => {
-    if (reconnectTimer) clearTimeout(reconnectTimer);
-    reconnectTimer = null;
-    source?.close();
-    source = null;
+    lifetime?.abort();
+    lifetime = null;
     set({ connected: false });
   },
 }));
 
 async function connect(
   set: typeof useRealtimeStore.setState,
+  signal: AbortSignal,
+  backoffMs: number,
 ): Promise<void> {
+  if (signal.aborted) return;
+  const retry = () => {
+    if (signal.aborted) return;
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", cancel);
+      void connect(set, signal, Math.min(backoffMs * 2, 60_000));
+    }, backoffMs);
+    const cancel = () => clearTimeout(timer);
+    signal.addEventListener("abort", cancel, { once: true });
+  };
   try {
     const res = await axios.post<{ data: { ticket: string } }>(
-      "/realtime/ticket",
+      "/realtime/ticket", null, { signal, timeout: 10_000 },
     );
+    if (signal.aborted) return;
     const ticket = res.data.data.ticket;
-    source = new EventSource(
+    const source = new EventSource(
       `${axios.defaults.baseURL ?? ""}/realtime/stream?ticket=${encodeURIComponent(ticket)}`,
     );
+    const close = () => {
+      source.onopen = source.onmessage = source.onerror = null;
+      source.close();
+    };
+    signal.addEventListener("abort", close, { once: true });
     source.onopen = () => {
       backoffMs = 2_000;
       set({ connected: true });
@@ -116,21 +133,12 @@ async function connect(
       }
     };
     source.onerror = () => {
+      signal.removeEventListener("abort", close);
+      close();
       set({ connected: false });
-      source?.close();
-      source = null;
-      // The ticket was consumed; re-ticket with backoff. Give up silently
-      // after the page is closed (stop() clears the timer).
-      reconnectTimer = setTimeout(() => {
-        void connect(set);
-      }, backoffMs);
-      backoffMs = Math.min(backoffMs * 2, 60_000);
+      retry();
     };
   } catch {
-    // Ticket minting failed (offline / session issue) — retry with backoff.
-    reconnectTimer = setTimeout(() => {
-      void connect(set);
-    }, backoffMs);
-    backoffMs = Math.min(backoffMs * 2, 60_000);
+    retry();
   }
 }

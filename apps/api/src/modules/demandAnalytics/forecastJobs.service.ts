@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
 import { env } from "../../config/env.js";
 import { db, pool } from "../../db/schema/index.js";
 import type { DbLike } from "../../services/audit.js";
@@ -168,17 +169,20 @@ async function runLockedForecastJob(businessId: number, locationId: number, acto
     locked = (await connection.query<{ locked: boolean }>("SELECT pg_try_advisory_lock($1::int,$2::int) AS locked",
       [forecastJobLock, locationId])).rows[0]?.locked === true;
     if (!locked) return "busy" as const;
-    const scope = (await readJobLocations(businessId, locationId))[0];
+    // Keep the job on its lock holder. Waiting for a second pooled connection
+    // here could deadlock concurrent jobs when every slot holds a lock.
+    const lockedDb = drizzle(connection);
+    const scope = (await readJobLocations(businessId, locationId, lockedDb))[0];
     if (!scope || actorId === null && !scope.settings.enabled) return "disabled" as const;
     const slot = forecastSlot(now, scope.timezone);
     const source = actorId === null ? "scheduled" as const : "manual" as const;
-    const previous = (await readLatestRuns(businessId, source, locationId)).get(locationId) ?? null;
+    const previous = (await readLatestRuns(businessId, source, locationId, lockedDb)).get(locationId) ?? null;
     const attempt = source === "scheduled" ? scheduledAttempt(slot.key, previous, now) :
       previous && now.valueOf() - Date.parse(previous.at) < manualCooldownMs ? null : 1;
     if (!attempt) return "not_due" as const;
     const info = { source, slot: slot.key, attempt, runId: randomUUID() };
-    await writeJobRun(db, scope, "started", info, actorId);
-    const result = await db.transaction(async (tx) => {
+    await lockedDb.transaction(tx => writeJobRun(tx, scope, "started", info, actorId));
+    const result = await lockedDb.transaction(async (tx) => {
       await tx.execute(sql`SET LOCAL statement_timeout = '30s'`);
       const results = await collectForecasts(tx, scope, slot.day);
       let sent = 0;
@@ -190,8 +194,8 @@ async function runLockedForecastJob(businessId: number, locationId: number, acto
       await writeJobRun(tx, scope, "completed", info, actorId, results.counts);
       return { forecasts: results.forecasts, sent };
     }, { isolationLevel: "repeatable read" }).catch(async (error) => {
-      await writeJobRun(db, scope, "failed", info, actorId);
-      console.error("Inventory forecast refresh failed.", { businessId, locationId, error });
+      await lockedDb.transaction(tx => writeJobRun(tx, scope, "failed", info, actorId));
+      console.error("Inventory forecast refresh failed.", { businessId, locationId, name: error instanceof Error ? error.name : "unknown" });
       return null;
     });
     if (!result) return "failed" as const;

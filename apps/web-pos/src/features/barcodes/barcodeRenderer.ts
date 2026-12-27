@@ -25,7 +25,7 @@ export interface BarcodeRenderOptions {
   fontSize?: number;
 }
 
-const FORMAT_TO_JS_BARCODE: Partial<Record<BarcodeFormat, string>> = {
+export const FORMAT_TO_JS_BARCODE: Partial<Record<BarcodeFormat, string>> = {
   code128: "CODE128",
   ean13: "EAN13",
   ean8: "EAN8",

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { sql } from "drizzle-orm";
-import { allocatedRefundLinesSql, netRefundSql } from "../modules/sales/sales.reportingAmounts.js";
+import { allocatedRefundLinesSql, netRefundSql } from "../utils/salesReportingAmounts.js";
 
 test("reporting SQL removes VAT once and reconciles refund allocations to the header cent", {
   skip: process.env.INTEGRATION_TESTS !== "1" || !process.env.DATABASE_URL,

@@ -1,4 +1,5 @@
-import { and, desc, eq, isNull, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { invoiceReceivableSql } from "../../utils/invoiceReceivable.js";
 import { db } from "../../db/schema/index.js";
 import { receivableWriteOffs } from "../../db/schema/financialLoss.js";
 import { journalEntries } from "../../db/schema/journalEntries.js";
@@ -14,10 +15,6 @@ import { lockFinancialRequest, requireFinancialApproval } from "./financialLossP
 type Scope = { businessId: number; actorId: number; locationIds: number[] | null };
 type Input = { requestId: string; amount: number; reason: string; approvalToken?: string | undefined };
 
-export const activeWriteOffTotalSql = (saleId: SQL, businessId: SQL) => sql<number>`coalesce(
-  (SELECT sum(w.amount) FROM receivable_write_offs w
-    WHERE w.sale_id = ${saleId} AND w.business_id = ${businessId} AND w.reversal_journal_id IS NULL), 0)`;
-
 export async function assertNoActiveWriteOff(tx: Tx, businessId: number, saleId: number) {
   const [row] = await tx.select({ id: receivableWriteOffs.id }).from(receivableWriteOffs)
     .where(and(eq(receivableWriteOffs.businessId, businessId), eq(receivableWriteOffs.saleId, saleId),
@@ -26,11 +23,12 @@ export async function assertNoActiveWriteOff(tx: Tx, businessId: number, saleId:
 }
 
 async function scopedSale(tx: Tx, scope: Scope, saleId: number, lock: boolean) {
+  const invoice = invoiceReceivableSql("sales");
   const query = tx.select({
     id: sales.id, invoiceNumber: sales.invoiceNumber, locationId: sales.locationId, customerId: sales.customerId, channel: sales.channel,
     status: sales.status, finalTotal: sql<number>`coalesce(${sales.finalTotal}, 0)::float8`,
-    cashAndOtherPayments: sql<number>`coalesce((SELECT sum(p.amount) FROM sale_payments p WHERE p.business_id = sales.business_id AND p.sale_id = sales.id), 0)::float8`,
-    refunds: sql<number>`coalesce((SELECT sum(r.refund_total) FROM sale_refunds r WHERE r.business_id = sales.business_id AND r.sale_id = sales.id), 0)::float8`,
+    cashAndOtherPayments: sql<number>`(${invoice.paid} + ${invoice.exchangeCredit})::float8`,
+    reductions: sql<number>`${invoice.reduced}::float8`,
   }).from(sales).where(and(eq(sales.id, saleId), eq(sales.businessId, scope.businessId)));
   const [row] = await (lock ? query.for("update") : query);
   if (!row) throw new NotFoundError("Sale not found.");
@@ -47,7 +45,7 @@ export async function getActiveWriteOffTotal(tx: Tx, businessId: number, saleId:
 
 async function updateSaleRemaining(tx: Tx, businessId: number, sale: Awaited<ReturnType<typeof scopedSale>>, remaining: number) {
   const dueAmount = Math.max(0, roundMoney(remaining));
-  const originalCollectible = roundMoney(Math.max(0, sale.finalTotal - sale.refunds));
+  const originalCollectible = roundMoney(Math.max(0, sale.finalTotal - sale.reductions));
   await tx.update(sales).set({ dueAmount, paymentStatus: dueAmount === 0 ? "paid" : dueAmount < originalCollectible ? "partial" : "unpaid" })
     .where(and(eq(sales.id, sale.id), eq(sales.businessId, businessId)));
 }
@@ -89,7 +87,7 @@ export function recordReceivableWriteOff(scope: Scope, saleId: number, input: In
       throw new ConflictError("This sale needs a posted receivable journal before a write-off can be recorded.");
     }
     const writtenOff = await getActiveWriteOffTotal(tx, businessId, saleId);
-    const before = roundMoney(sale.finalTotal - sale.cashAndOtherPayments - sale.refunds - writtenOff);
+    const before = roundMoney(sale.finalTotal - sale.cashAndOtherPayments - sale.reductions - writtenOff);
     if (amount > before) throw new ConflictError("The write-off exceeds the remaining receivable.");
     const approval = await requireFinancialApproval(tx, { businessId, actorId, locationId: sale.locationId }, "receivable.write_off",
       { ...identity, requestId: input.requestId, outstanding: before }, input.approvalToken);
@@ -125,7 +123,7 @@ export function reverseReceivableWriteOff(scope: Scope, saleId: number, writeOff
     const { entry } = await reverseFinancialLossJournalInTx(tx, { businessId, entryId: row.journalId, actorUserId: actorId, reason });
     await tx.update(receivableWriteOffs).set({ reversalJournalId: entry.id }).where(eq(receivableWriteOffs.id, row.id));
     const writtenOff = await getActiveWriteOffTotal(tx, businessId, saleId);
-    await updateSaleRemaining(tx, businessId, sale, sale.finalTotal - sale.cashAndOtherPayments - sale.refunds - writtenOff);
+    await updateSaleRemaining(tx, businessId, sale, sale.finalTotal - sale.cashAndOtherPayments - sale.reductions - writtenOff);
     await recordAuditInTx(tx, { businessId, actorUserId: actorId, locationId: sale.locationId, entityType: "sale",
       entityId: saleId, action: "receivable.write_off_reversed", approvalId: approval.id, metadata: { writeOffId, reason, journalId: entry.id } });
     return { journalId: entry.id };

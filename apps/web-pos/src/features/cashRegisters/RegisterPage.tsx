@@ -78,10 +78,14 @@ export function RegisterPage() {
     queryKey: ["register", "current-session"],
     queryFn: () => getCurrentSessionApi(),
     refetchInterval: 15_000,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
   });
   const registers = useQuery({
     queryKey: ["register", "list"],
     queryFn: getRegistersApi,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
   });
 
   const [registerId, setRegisterId] = useState<string>("");
@@ -120,6 +124,9 @@ export function RegisterPage() {
     queryKey: ["register", "session", currentSession?.id ?? null],
     queryFn: () => getSessionApi(currentSession!.id),
     enabled: currentSession !== null,
+    refetchInterval: 15_000,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
   });
 
   const invalidate = () => {
@@ -263,12 +270,22 @@ export function RegisterPage() {
     );
   }
 
+  if (session.isError && session.data === undefined) {
+    return (
+      <div role="alert" className="flex flex-wrap items-center gap-3">
+        Unable to check whether your register is open.
+        <Button variant="outline" onClick={() => void session.refetch()}>Retry</Button>
+      </div>
+    );
+  }
+
   const availableRegisters = (registers.data ?? []).filter(
     (r) => r.status === "active" && r.openSession === null,
   );
+  const selectedRegister = availableRegisters.find(r => String(r.id) === registerId);
   const blind = !!(sessionDetail.data?.blindCount || currentSession?.blindCount);
   const expected =
-    sessionDetail.data?.expectedCash ?? currentSession?.expectedCash ?? 0;
+    sessionDetail.isError ? null : sessionDetail.data?.expectedCash ?? currentSession?.expectedCash;
 
   return (
     <div className="space-y-5">
@@ -288,17 +305,24 @@ export function RegisterPage() {
         ) : null}
       </div>
 
+      {(session.isError || (currentSession ? sessionDetail.isError : registers.isError)) && (
+        <div role="alert" className="flex flex-wrap items-center gap-3">
+          Unable to refresh the register. Drawer information may be out of date.
+          <Button variant="outline" onClick={invalidate}>Retry</Button>
+        </div>
+      )}
       {hasPermission("settings.edit") && <RegisterReconciliationSettings />}
       {hasPermission("cash_register.manage") && hasPermission("cash_register.view") && <ClosedRegisterReviews />}
       {currentSession === null ? (
         <div className="max-w-md space-y-4 rounded-xl border border-border p-5">
           <div className="grid gap-1.5">
-            <Label>Register</Label>
+            <Label htmlFor="register-selector">Register</Label>
             <Select
-              value={registerId || undefined}
+              value={selectedRegister ? registerId : null}
+              items={availableRegisters.map(r => ({ value: String(r.id), label: r.name }))}
               onValueChange={(value) => setRegisterId(value ?? "")}
             >
-              <SelectTrigger className="w-full">
+              <SelectTrigger id="register-selector" className="w-full">
                 <SelectValue placeholder="Choose a register" />
               </SelectTrigger>
               <SelectContent>
@@ -309,7 +333,7 @@ export function RegisterPage() {
                 ))}
               </SelectContent>
             </Select>
-            {(registers.data?.length ?? 0) === 0 ? (
+            {registers.data?.length === 0 ? (
               <p className="text-xs text-muted-foreground">
                 No registers yet — create one below (registers are unique per
                 location).
@@ -328,7 +352,7 @@ export function RegisterPage() {
           </div>
           <PermissionButton
             permission="cash_register.open"
-            disabled={openMutation.isPending || registerId === ""}
+            disabled={openMutation.isPending || !selectedRegister}
             onClick={() => {
               const amount = Number(openingCash);
               if (!Number.isFinite(amount) || amount < 0) {
@@ -362,7 +386,7 @@ export function RegisterPage() {
             </div>
             <div className="rounded-xl border border-border p-3">
               <div className="text-xs text-muted-foreground">Expected drawer cash</div>
-              <div className="text-xl font-semibold">{blind ? "Hidden until close" : formatCurrency(expected)}</div>
+              <div className="text-xl font-semibold">{blind ? "Hidden until close" : expected == null ? "—" : formatCurrency(expected)}</div>
             </div>
             <div className="rounded-xl border border-border p-3">
               <div className="text-xs text-muted-foreground">Cashier</div>
@@ -385,6 +409,7 @@ export function RegisterPage() {
             <div className="flex flex-wrap items-center gap-2">
               <Select
                 value={movementType}
+                items={MOVEMENT_TYPES.map(value => ({ value, label: MOVEMENT_LABELS[value] }))}
                 onValueChange={(value) =>
                   setMovementType(
                     value !== null && (MOVEMENT_TYPES as readonly string[]).includes(value)
@@ -453,7 +478,7 @@ export function RegisterPage() {
             <Label className="mb-1 block">Close register</Label>
             <p className="mb-2 text-xs text-muted-foreground">
               {blind ? "Submit the physical count to reveal expected cash." : <>Count the drawer and enter the amount. Expected{" "}
-                <span className="font-medium">{formatCurrency(expected)}</span></>}
+                <span className="font-medium">{expected == null ? "—" : formatCurrency(expected)}</span></>}
             </p>
             <div className="flex flex-wrap items-center gap-2">
               <Input
@@ -464,7 +489,7 @@ export function RegisterPage() {
                 value={countedCash}
                 onChange={(event) => setCountedCash(event.target.value)}
               />
-              {!blind && countedCash !== "" && Number.isFinite(Number(countedCash)) ? (
+              {!blind && expected != null && countedCash !== "" && Number.isFinite(Number(countedCash)) ? (
                 <span className="text-xs text-muted-foreground">
                   Difference:{" "}
                   <span
@@ -528,6 +553,8 @@ export function RegisterPage() {
                       <Spinner className="mx-auto size-4" />
                     </td>
                   </tr>
+                ) : sessionDetail.isError ? (
+                  <tr><td colSpan={6} className="px-4 py-6 text-center">Movements unavailable.</td></tr>
                 ) : (sessionDetail.data?.transactions.length ?? 0) === 0 ? (
                   <tr>
                     <td colSpan={6} className="px-4 py-6 text-center text-muted-foreground/80">

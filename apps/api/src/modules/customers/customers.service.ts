@@ -9,7 +9,7 @@ import { recordAuditInTx } from "../../services/audit.js";
 import { ForbiddenError, NotFoundError } from "../../utils/handleError.js";
 import { roundMoney } from "../../utils/roundMoney.js";
 import type { DbTransaction } from "../purchases/purchase.types.js";
-import { activeWriteOffTotalSql } from "../finance/receivableWriteOffs.service.js";
+import { invoiceReceivableSql } from "../../utils/invoiceReceivable.js";
 
 // Serialize contact/consent changes with campaign sends without locking the
 // customer row during a provider call or blocking a normal POS sale.
@@ -110,7 +110,7 @@ export async function setCustomerConsent(
 
 /**
  * P3 Phase 1 (F2): the customer's authoritative outstanding receivable —
- * Σ(final_total − payments − refunds) over completed sales, the same
+ * Σ(invoice totals less payments, receivable reductions and write-offs) over completed sales, the same
  * recomputation the due-management screens display (the denormalized
  * sales.due_amount is a dual truth, never the credit authority). Runs on the
  * caller's transaction so the credit-limit guard in createSale sees a
@@ -121,24 +121,10 @@ export async function getCustomerOutstandingInTx(
   businessId: number,
   customerId: number,
 ): Promise<number> {
-  // Correlated subqueries reference the outer FROM ("sales") with PLAIN
-  // table-qualified text — interpolating drizzle columns (${sales.id}) here
-  // renders as the UNQUALIFIED "id", which inside the subquery binds to
-  // sale_payments.id / sale_refunds.id and silently corrupts the sum.
-  // F2-003: each sale's component is clamped at 0 — a fully-refunded PAID
-  // sale contributes payments − refunds = 0 to truth, but the naive sum
-  // subtracted BOTH the payment and the refund from final_total
-  // (100 − 100 − 100 = −100), driving the outstanding negative and letting
-  // the credit-limit guard hand out unlimited extra credit after one
-  // refunded paid sale.
   const [row] = await tx
     .select({
       outstanding: sql<number>`COALESCE(SUM(GREATEST(
-        sales.final_total
-        - COALESCE((SELECT SUM(sp.amount) FROM sale_payments sp WHERE sp.sale_id = sales.id AND sp.business_id = sales.business_id), 0)
-        - COALESCE((SELECT SUM(sr.refund_total) FROM sale_refunds sr WHERE sr.sale_id = sales.id AND sr.business_id = sales.business_id), 0)
-        - ${activeWriteOffTotalSql(sql`sales.id`, sql`sales.business_id`)},
-        0
+        ${invoiceReceivableSql("sales").outstanding}, 0
       )), 0)`.as("outstanding"),
     })
     .from(sales)

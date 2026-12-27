@@ -3,6 +3,7 @@ import { Text, View } from "react-native";
 import { adjust, scannedUnit, addScanned, canAdd } from "../../platform/cash";
 import { ui, Button, Field } from "../ui";
 import type { ScanView } from "./view";
+import { hardwareNotice } from "./hardwareNotice";
 
 export function Catalog({ model, button, scannerPanel }: ScanView) {
   const {
@@ -50,6 +51,9 @@ export function Catalog({ model, button, scannerPanel }: ScanView) {
               {t("On hand", "মজুত")} · {v.onHand} {v.unit}
             </Text>
           ) : null}
+          {!api.disconnected && model.state?.hardware?.label && v.barcode && !v.scan?.unitId && !v.scan?.weighted &&
+            button(t("Print 1 Windows label · 50 × 38 mm", "উইন্ডোজে ১টি লেবেল প্রিন্ট · ৫০ × ৩৮ মিমি") + " · " + v.barcode,
+              () => run(() => hardwareNotice(bn, v.name, api.hardware.label(v))), true)}
           <View style={ui.wrap}>
             {v.tracking==="batch" || v.tracking==="serial" ? button(
               v.tracking==="batch" ? t("Choose batch","ব্যাচ বাছুন") : t("Choose serials","সিরিয়াল বাছুন"),

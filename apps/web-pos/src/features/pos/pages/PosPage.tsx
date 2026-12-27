@@ -74,7 +74,8 @@ import { usePermissions } from "@/hooks/usePermissions";
 import { SyncStatusIndicator } from "@/features/pos/components/pos/SyncStatus.js";
 import { NotificationBell } from "@/features/pos/components/pos/NotificationBell.js";
 import { useHardwareStore } from "@/hardware/deviceManager.js";
-import { requestDrawerOpen } from "@/features/hardware/public/drawer";
+import { requestDrawerOpen, saleDrawerNotice } from "@/features/hardware/public/drawer";
+import { currentTerminalId } from "@/auth/terminalBinding";
 import { useOfflineStore } from "@/features/pos/offline/offlineStore.js";
 import { useRealtimeStore } from "@/features/pos/offline/realtime.js";
 import { TerminalBindingDialog } from "@/features/pos/components/pos/TerminalBindingDialog.js";
@@ -180,6 +181,7 @@ function Pos() {
   const setShowCustomerInfo = useCustomerStore((s) => s.setShowCustomerInfo);
   const createSale = useSalesStore((s) => s.createSale);
   const [lastReceipt, setLastReceipt] = useState<SaleReceiptData | null>(null);
+  const [drawerWarning, setDrawerWarning] = useState<{ saleId: number; message: string } | null>(null);
   const [isSuccessDialogOpen, setIsSuccessDialogOpen] = useState(false);
   const [refreshingStock, setRefreshingStock] = useState(false);
   async function refreshDesktopStock() {
@@ -273,6 +275,7 @@ function Pos() {
     },
   });
   const [isPaymentDialogOpen, setIsPaymentDialogOpen] = useState(false);
+  const pendingScan = useRef<(() => boolean) | null>(null);
 
   // F5 belongs to the cart's customer input. F6 and F7 use the page's checkout state.
   const { printReceipt } = usePrintReceipt();
@@ -291,10 +294,16 @@ function Pos() {
   const cartValue = useCartStore((state) => state.cart);
   const cfdDisplayIds = useCfdDisplayIds();
   const totals = useCartTotals(form);
+  function cartReadyForPayment() {
+    if (!pendingScan.current?.() && cart === useCartStore.getState().cart) return true;
+    toast.add({ type: "warning", title: "Wait for scanning to finish and check the cart before payment." });
+    return false;
+  }
   async function togglePayment(next: React.SetStateAction<boolean>) {
     const open = typeof next === "function" ? next(isPaymentDialogOpen) : next;
     if (!open) return setIsPaymentDialogOpen(false);
     if (storageBlocked || cardCheckoutId || pendingCheckout || checkoutInFlight.current) return;
+    if (!cartReadyForPayment()) return;
     if (window.ezposDesktop) {
       try {
         const {data:{data:shift}} = await api.get<{data:{status:string;terminalId:number|null}|null}>("/sessions/current",{timeout:5000});
@@ -303,10 +312,11 @@ function Pos() {
         toast.add({type:"warning",title:"Reconnect and open your shift on this counter before taking cash."});
         return;
       }
+      if (!cartReadyForPayment()) return;
     }
     if (useOfflineStore.getState().online && !totals.cachedDeliveryFee) return setIsPaymentDialogOpen(true);
     void preflightOffline(cart).then(() => {
-      if (session().scope === recoveryScope && cart === useCartStore.getState().cart) setIsPaymentDialogOpen(true);
+      if (session().scope === recoveryScope && cartReadyForPayment()) setIsPaymentDialogOpen(true);
     }).catch(error => toast.add({ type: "error", title: error instanceof Error ? error.message : t("pos:checkoutStorageUnavailable") }));
   }
   useHotkeyAction("payment", () => {
@@ -744,11 +754,17 @@ function Pos() {
       form.reset();
     },
     drawer(saleId) {
-      if (!useHardwareStore.getState().autoDrawerKick) return;
+      const enabled = window.ezposDesktop ? window.ezposDesktop.autoDrawer : useHardwareStore.getState().autoDrawerKick;
+      if (!enabled || !currentTerminalId() || !hasPermission("cash_drawer.open")) return;
+      setDrawerWarning({ saleId, message: "" });
       void requestDrawerOpen({ saleId }).then(result => {
-        if (!result.opened && result.error) {
-          toast.add({ title: "Check the cash drawer", description: result.error, type: "info" });
+        const notice = saleDrawerNotice(saleId, result);
+        if (!notice) return;
+        // A slow acknowledgement must never replace the next sale's warning.
+        if (notice.type === "warning") {
+          setDrawerWarning(current => current?.saleId === saleId ? { saleId, message: notice.description } : current);
         }
+        toast.add(notice);
       }).catch(() => undefined);
     },
     present(receipt) {
@@ -941,7 +957,9 @@ function Pos() {
               are up — scans must never edit the cart mid-payment. */}
           <SpeedKeyGrid />
           <ProductList
-            scannerEnabled={!storageBlocked && !counterOpen && !pendingCheckout && !isPaymentDialogOpen && !isSuccessDialogOpen}
+            pendingScanRef={pendingScan}
+            scannerEnabled={!storageBlocked && !counterOpen && !pendingCheckout && !cardCheckoutId &&
+              !isPaymentDialogOpen && !isSuccessDialogOpen && !isOfflineDialogOpen}
           />
         </section>
 
@@ -951,8 +969,8 @@ function Pos() {
           onSubmit={form.handleSubmit((data) => onSubmit(data))}
           className="flex min-h-[620px] flex-col lg:min-h-0"
         >
-          <Card className="flex min-h-0 flex-1 flex-col overflow-hidden shadow-sm">
-            <CardHeader className="shrink-0 border-b bg-muted/20 p-3">
+          <Card className="flex min-h-0 flex-1 flex-col gap-0 overflow-hidden py-0 shadow-sm [--card-spacing:--spacing(2)]">
+            <CardHeader className="shrink-0 border-b bg-muted/20 px-3 py-2">
               <CartHeader form={form} cartItemCount={cart.length} />
               {window.ezposDesktop?.customerLookup && online && !cardCheckoutId && !isPaymentDialogOpen && !pendingCheckout &&
                 <WindowsCustomer add={addBuyAgain}/>}
@@ -997,11 +1015,11 @@ function Pos() {
                 </div>
               )}
             </CardHeader>
-            <CardContent className="flex min-h-0 flex-1 flex-col overflow-hidden p-0">
-              <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
+            <CardContent className="flex min-h-0 flex-1 flex-col gap-0 overflow-hidden p-0">
+              <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
                 <CartItems prices={totals.prices} />
               </div>
-              <div className="shrink-0 border-t bg-background p-3 sm:p-4">
+              <div className="shrink-0 border-t bg-background px-3 py-2">
                 <CartCalculation
                   isPaymentDialogOpen={isPaymentDialogOpen}
                   setIsPaymentDialogOpen={togglePayment}
@@ -1067,6 +1085,7 @@ function Pos() {
       )}
       <SaleSuccessDialog
         receipt={lastReceipt}
+        drawerWarning={drawerWarning && drawerWarning.saleId === lastReceipt?.saleId ? drawerWarning.message : undefined}
         open={isSuccessDialogOpen}
         onOpenChange={setIsSuccessDialogOpen}
         onNewSale={() => {

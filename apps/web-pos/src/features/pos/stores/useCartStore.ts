@@ -16,6 +16,7 @@ import {
   readProductsCache,
 } from "@/features/products/public/catalog.js";
 import { fetchSellUnits } from "../hooks/useSellUnits.js";
+import { cartQuantityByVariant } from "../bundleCart.js";
 import { useSessionStore } from "@/auth/sessionStore.js";
 
 // Apply stock movements in base units across all selling units of a SKU.
@@ -158,6 +159,7 @@ export function scanUnitConflict(
 
 export const useCartStore = create<CartStore>((set, get) => ({
   cart: [],
+  pendingHold: null,
   checkoutIdempotencyKey: null,
   belowMinimumReason: "",
   // One key per checkout attempt: retries of the SAME checkout reuse it so
@@ -373,14 +375,33 @@ export const useCartStore = create<CartStore>((set, get) => ({
       belowMinimumReason: "",
     });
   },
-  addHoldItemsToCart: (holdItems) => {
-    set(() => {
-      return {
-        cart: holdItems,
-        checkoutIdempotencyKey: null,
-        belowMinimumReason: "",
-      };
-    });
+  addHoldItemsToCart: async (holdItems, claim) => {
+    if (get().cart.length || get().pendingHold) throw Error("Finish or hold the current basket first.");
+    if (!holdItems.length || holdItems.some(line =>
+      !line.variants[0]?.id || !(line.quantity > 0) || !((line.conversionFactor ?? 1) > 0)
+    )) throw Error("Check the held items and try again.");
+
+    // Claim the server hold only after the entire basket fits. A refresh
+    // while the claim is pending must also account for this reservation.
+    const reserved = new Map<number, number>();
+    try {
+      for (const [id, baseQty] of cartQuantityByVariant(holdItems)) {
+        const quantity = Math.round(baseQty * 1000) / 1000;
+        if (!productCatalogActions.tryTakeVariantStock(id, quantity)) {
+          const name = holdItems.find(item => item.variants[0]?.id === id)?.name;
+          throw Error(`Not enough stock for ${name ?? "this product"}. The basket is still on hold.`);
+        }
+        reserved.set(id, quantity);
+      }
+      set({ pendingHold: holdItems });
+      await claim();
+      if (get().cart.length) throw Error("Basket changed during retrieval. Check the hold before continuing.");
+    } catch (error) {
+      for (const [id, quantity] of reserved) productCatalogActions.returnVariantStock(id, quantity);
+      set({ pendingHold: null });
+      throw error;
+    }
+    set({ cart: holdItems, pendingHold: null, checkoutIdempotencyKey: null, belowMinimumReason: "" });
   },
   addDiscount: (variantId, discountValue, discountType, unit) => {
     set((state) => {
@@ -740,7 +761,24 @@ export async function resumeHeldItems(
       });
     }
   }
-  return { lines, missing };
+  // A deactivated pack can fall back to the same base unit as another
+  // held line. Quantity controls address (variant, unit), so leaving both
+  // rows would change two quantities for one stock reservation.
+  const unique = new Map<string, CartType>();
+  for (const line of lines) {
+    const key = `${line.variants[0]!.id}:${lineUnitId(line) ?? "base"}`;
+    const previous = unique.get(key);
+    if (!previous) {
+      unique.set(key, line);
+      continue;
+    }
+    if ([previous, line].some(row => row.discount || row.serialNumbers?.length || row.batchId)) {
+      throw Error("A held package changed. Check its discounts or tracking before resuming. The basket is still on hold.");
+    }
+    const quantity = Math.round((previous.quantity + line.quantity) * 1000) / 1000;
+    unique.set(key, { ...previous, quantity, enteredQuantity: quantity });
+  }
+  return { lines: [...unique.values()], missing };
 }
 
 // ---------------------------------------------------------------------------

@@ -1,4 +1,4 @@
-import { createCheckout, offlineDemand, type CheckoutServices, type CheckoutStatus } from "@ezpos/pos-core";
+import { createCheckout, hasCashTender, offlineDemand, type CheckoutServices, type CheckoutStatus } from "@ezpos/pos-core";
 import { isAxiosError } from "axios";
 import { useSessionStore } from "@/auth/sessionStore";
 import { createEntityPromiseToast } from "@/lib/toast-utils.js";
@@ -78,7 +78,7 @@ export function browserCheckout(input: {
     await services.operations.finish(record, true);
     if (record.scope !== session().scope || record.destination !== destination()) return;
     services.status("applied");
-    if (record.payload.payments.some(p => p.method === "cash")) input.drawer(result.saleId);
+    if (hasCashTender(record.payload)) input.drawer(result.saleId);
     if (result.receipt) input.present(result.receipt);
   }
   return { ...workflow, legacy };

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   AppState,
+  Image,
   ScrollView,
   StatusBar,
   Text,
@@ -9,6 +10,7 @@ import {
 } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { DeviceAccessDenied } from "@ezpos/pos-core";
+import { endHardwareSession } from "../src/platform/register/hardware";
 import {
   branches,
   connect,
@@ -95,6 +97,7 @@ export default function App() {
       // Android's permission sheet can pause the Activity without leaving the app.
       if (requestingCamera.current) return;
       if (state === "background") {
+        endHardwareSession();
         suspended.current = true;
         setReader(null);
         setPassword("");
@@ -151,11 +154,14 @@ export default function App() {
           contentContainerStyle={ui.content}
         >
           <View style={[ui.row, { justifyContent: "space-between" }]}>
-            <Text style={ui.brand}>ezPos</Text>
+            <View style={ui.row}>
+              <Image source={require("../assets/ezpos.png")} style={{ width: 32, height: 32 }} accessible={false} />
+              <Text style={ui.brand}>ezPos</Text>
+            </View>
             {reader ? (
               <Button title="Sign out" quiet onPress={leave} />
             ) : (
-              <Text style={ui.label}>ANDROID PILOT</Text>
+              <Text style={ui.label}>{process.env.EXPO_PUBLIC_EZPOS_EDITION === "D01" ? "D01 LAB" : "ANDROID PILOT"}</Text>
             )}
           </View>
           {error ? (

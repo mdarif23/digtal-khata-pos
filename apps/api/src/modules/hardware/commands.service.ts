@@ -1,4 +1,4 @@
-import { and, eq, inArray, lt, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import {
   hardwareCommands,
@@ -19,7 +19,8 @@ import {
   type HardwareCommandView,
 } from "./terminals.service.js";
 
-type Tx = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Tx = typeof db | Transaction;
 
 /** Drawer kicks are immediate-need: unclaimed commands die fast. */
 export const COMMAND_TTL_MS = 15_000;
@@ -43,7 +44,7 @@ export function canAck(from: string, to: string): boolean {
   return (ACK_TRANSITIONS[from] ?? []).includes(to);
 }
 
-async function assertExecutableTerminal(
+export async function assertExecutableTerminal(
   tx: Tx,
   businessId: number,
   terminalId: number,
@@ -121,6 +122,7 @@ export async function createCommand(
       if(previous.requester_id!==input.requesterId || previous.terminal_id!==input.terminalId ||
           previous.location_id!==input.locationId || previous.sale_id!==(input.saleId??null) ||
           previous.reason!==(input.reason?.trim()??null)) throw new ConflictError("Drawer request already used.");
+      await sweepCommands(tx, terminal.id);
       const [saved]=await tx.select().from(hardwareCommands).where(eq(hardwareCommands.id,Number(previous.command_id)));
       if(!saved) throw new ConflictError("Verify drawer history.");
       return saved;
@@ -220,27 +222,24 @@ export async function createCommand(
  * unknown_outcome — we cannot know whether the drawer physically opened.
  */
 export async function expireStaleCommands(terminalId: number): Promise<void> {
-  const now = new Date();
-  await db
-    .update(hardwareCommands)
-    .set({ status: "expired", settledAt: now })
-    .where(
-      and(
-        eq(hardwareCommands.terminalId, terminalId),
-        eq(hardwareCommands.status, "pending"),
-        lt(hardwareCommands.expiresAt, now),
-      ),
-    );
-  await db
-    .update(hardwareCommands)
-    .set({ status: "unknown_outcome" })
-    .where(
-      and(
-        eq(hardwareCommands.terminalId, terminalId),
-        inArray(hardwareCommands.status, ["received", "validated", "executing"]),
-        lt(hardwareCommands.expiresAt, now),
-      ),
-    );
+  await db.transaction(tx => sweepCommands(tx, terminalId));
+}
+
+// Keep expiry and pixel removal in the same transaction. Even a retry before
+// the bridge reconnects must see the original command's current outcome.
+export async function sweepCommands(tx: Transaction, terminalId: number): Promise<void> {
+  const stale = await tx.execute(sql`
+    UPDATE hardware_commands SET
+      status = (CASE WHEN status = 'pending' THEN 'expired' ELSE 'unknown_outcome' END)::hardware_command_status,
+      settled_at = CASE WHEN status = 'pending' THEN statement_timestamp() ELSE settled_at END
+    WHERE terminal_id = ${terminalId} AND expires_at <= statement_timestamp()
+      AND status IN ('pending', 'received', 'validated', 'executing')
+    RETURNING id, type
+  `);
+  const prints = stale.rows.filter(row => row.type !== "drawer_open").map(row => Number(row.id));
+  if (prints.length) {
+    await tx.execute(sql`UPDATE hardware_print_jobs SET bitmap = NULL WHERE command_id IN ${prints}`);
+  }
 }
 
 /**
@@ -251,9 +250,8 @@ export async function claimPendingCommands(
   terminalId: number,
   limit = 10,
 ): Promise<HardwareCommandView[]> {
-  await expireStaleCommands(terminalId);
-  if (env.drawerPaused) return [];
   const claimed = await db.transaction(async (tx) => {
+    await sweepCommands(tx, terminalId);
     const pending = await tx
       .select({ id: hardwareCommands.id })
       .from(hardwareCommands)
@@ -261,6 +259,7 @@ export async function claimPendingCommands(
         and(
           eq(hardwareCommands.terminalId, terminalId),
           eq(hardwareCommands.status, "pending"),
+          env.drawerPaused ? sql`${hardwareCommands.type}::text <> 'drawer_open'` : undefined,
           sql`${hardwareCommands.expiresAt}>clock_timestamp()`,
         ),
       )
@@ -274,9 +273,16 @@ export async function claimPendingCommands(
       .set({ status: "received", claimedAt: new Date() })
       .where(inArray(hardwareCommands.id, ids))
       .returning();
-    return rows;
+    return Promise.all(rows.map(async row => {
+      const view = toCommandView(row);
+      if (row.type === "drawer_open") return view;
+      const job = await tx.execute(sql`SELECT bitmap,copies FROM hardware_print_jobs
+        WHERE command_id=${row.id} AND business_id=${row.businessId} FOR UPDATE`);
+      await tx.execute(sql`UPDATE hardware_print_jobs SET bitmap=NULL WHERE command_id=${row.id}`);
+      return { ...view, print: job.rows[0] };
+    }));
   });
-  return claimed.map(toCommandView);
+  return claimed;
 }
 
 export interface AckInput {
@@ -308,9 +314,9 @@ export async function ackCommand(input: AckInput): Promise<HardwareCommandView> 
     // Do not start a stale physical action even if the periodic sweep has
     // not run yet. A late report of an actual outcome remains admissible.
     if ((input.status === "validated" || input.status === "executing") && command.expiresAt.getTime() <= Date.now()) {
-      throw new ConflictError("The drawer command has expired.");
+      throw new ConflictError("The hardware command has expired.");
     }
-    if(input.status==="executing"){
+    if(input.status==="executing" && command.type==="drawer_open"){
       if(env.drawerPaused) throw new ConflictError("Drawer commands are paused.");
       if(command.saleId!=null){
         const current=await tx.execute(sql`SELECT 1 FROM drawer_requests d

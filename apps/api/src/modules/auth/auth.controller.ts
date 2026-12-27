@@ -1,6 +1,7 @@
 import type { Request, Response } from "express";
 import {
   changePassword,
+  ConcurrentRefreshError,
   getCurrentUserContext,
   loginUser,
   registerUser,
@@ -131,7 +132,9 @@ export async function refresh(req: Request, res: Response) {
       user,
     });
   } catch (err) {
-    clearRefreshCookie(res);
+    if (err instanceof UnauthorizedError && !(err instanceof ConcurrentRefreshError)) {
+      clearRefreshCookie(res);
+    }
     return sendSafeError(res, err, "Unable to refresh the session.");
   }
 }

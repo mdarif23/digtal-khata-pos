@@ -35,6 +35,8 @@ if (runtime === "cloud" && process.env.EZPOS_SYNC_ENABLED?.trim() === "true") {
 
 export const env = {
   runtime,
+  slowRequestMs: optionalInt("API_SLOW_REQUEST_MS", 5_000),
+  diagnosticsIntervalMs: Math.max(1_000, optionalInt("API_DIAGNOSTICS_INTERVAL_MS", 60_000)),
   // Off until the additive receipt table has been reviewed and provisioned.
   operationReceipts: (() => {
     const mode = process.env.EZPOS_OPERATION_RECEIPTS?.trim() || "off";
@@ -89,6 +91,7 @@ export const env = {
   androidScanner: process.env.EZPOS_ANDROID_SCANNER === "true",
   androidOffline: process.env.EZPOS_ANDROID_OFFLINE === "true",
   androidCheckout: process.env.EZPOS_ANDROID_CHECKOUT === "true",
+  androidHardware: process.env.EZPOS_ANDROID_HARDWARE === "true",
   androidReads: process.env.EZPOS_ANDROID_READS === "true",
   windowsOffline: process.env.EZPOS_WINDOWS_OFFLINE === "true",
   windowsPilot: process.env.EZPOS_WINDOWS_PILOT === "true",

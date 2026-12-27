@@ -35,8 +35,16 @@ export const dueKeys = {
     [...dueKeys.all, "supplier-ledger", supplierId, from ?? null, to ?? null] as const,
 };
 
+// Another register or tab may have collected or refunded a balance while
+// this screen was hidden. Refresh the overview and its rows together.
+const refreshBalances = {
+  staleTime: 0,
+  refetchOnWindowFocus: true,
+} as const;
+
 export function useDueSummary() {
   return useQuery({
+    ...refreshBalances,
     queryKey: dueKeys.summary(),
     queryFn: getDueSummaryApi,
   });
@@ -44,6 +52,7 @@ export function useDueSummary() {
 
 export function useDueTrend(days = 14) {
   return useQuery({
+    ...refreshBalances,
     queryKey: dueKeys.trend(days),
     queryFn: () => getDueTrendApi(days),
   });
@@ -51,6 +60,7 @@ export function useDueTrend(days = 14) {
 
 export function useCustomerDueRows(filters: DueRowFilter) {
   return useQuery({
+    ...refreshBalances,
     queryKey: dueKeys.customerRows(filters),
     queryFn: () => getCustomerDueRowsApi(filters),
   });
@@ -58,6 +68,7 @@ export function useCustomerDueRows(filters: DueRowFilter) {
 
 export function useSupplierDueRows(filters: DueRowFilter) {
   return useQuery({
+    ...refreshBalances,
     queryKey: dueKeys.supplierRows(filters),
     queryFn: () => getSupplierDueRowsApi(filters),
   });
@@ -65,6 +76,7 @@ export function useSupplierDueRows(filters: DueRowFilter) {
 
 export function useCustomerDueBalances() {
   return useQuery({
+    ...refreshBalances,
     queryKey: dueKeys.customerBalances(),
     queryFn: getCustomerDueBalancesApi,
   });
@@ -120,6 +132,8 @@ function useInvalidateDueData() {
   const queryClient = useQueryClient();
   return () => {
     void queryClient.invalidateQueries({ queryKey: dueKeys.all });
+    void queryClient.invalidateQueries({ queryKey: ["register"] });
+    void queryClient.invalidateQueries({ queryKey: ["sales"] });
   };
 }
 

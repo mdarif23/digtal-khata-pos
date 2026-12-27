@@ -1,5 +1,7 @@
 import api from "@/api/axios.js";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { dialogBlocksShortcut } from "../../hotkeys/hotkeyBus";
+import { productCatalogScope } from "../../public/catalog-scope";
 import { PackageSearch } from "lucide-react";
 import { buildVariantName } from "@/lib/variantDisplay";
 import { ProductHeader } from "./ProductHeader";
@@ -15,9 +17,6 @@ const EMPTY_SELECT_OPTIONS: ProductSelectOptions = {
   suppliers: [],
   units: [],
 };
-import {
-  productCatalogActions,
-} from "@/features/products/public/catalog.js";
 import { findCatalogVariant, lookupRegisterBarcode, useCatalogPage } from "@/features/products/public/register-catalog.js";
 
 const EMPTY_PRODUCT_LIST: ProductType[] = [];
@@ -29,9 +28,7 @@ import {
   ProductVariantType,
 } from "@/features/products/public/catalog-types";
 import { toast } from "@/components/ui/toast";
-import { cartQuantityByVariant } from "@/features/pos/bundleCart.js";
-import { checkAllowance } from "@/features/pos/offline/allocations.js";
-import { readVariantBatches } from "@/features/pos/offline/catalog.js";
+import { addCatalogItem, registerOffline } from "../../addCatalogItem.js";
 import { type LookupMatch, type LookupResponse, useBarcodeScanner } from "@/features/barcodes/public/scanner";
 import {
   parseEmbeddedBarcode,
@@ -42,9 +39,6 @@ import { BarcodeScanFeedback } from "@/features/barcodes/public/scan-feedback";
 import {
   getScannedUnit,
 } from "@/features/barcodes/public/catalog-lookup";
-import {
-  resolveDefaultSaleUnit,
-} from "@/features/pos/hooks/useSellUnits";
 
 type ActiveSerialProduct = {
   scannedUnit?: import("../../types/cart.types").SellUnitRef;
@@ -53,28 +47,40 @@ type ActiveSerialProduct = {
 };
 
 import { WindowsStockAge } from "./WindowsRecovery.js";
+import { WindowsLabelDialog } from "./WindowsLabelDialog.js";
 
 const EMPTY_SERIALS: string[] = [];
 
-async function checkOfflineCart(variantId: number, baseQuantity: number) {
-  const alreadyHeld = cartQuantityByVariant(useCartStore.getState().cart).get(variantId) ?? 0;
-  return checkAllowance(variantId, alreadyHeld + baseQuantity);
-}
-
 export function ProductList({
   scannerEnabled = true,
+  pendingScanRef,
 }: {
   scannerEnabled?: boolean;
+  pendingScanRef?: Ref<() => boolean>;
 }) {
   // P3-002: selector subscription — the whole-grid form re-renders on
   // every cart keystroke otherwise.
-  const addToCart = useCartStore((s) => s.addToCart);
   const productSelectOptions =
     useProductSelectOptionsQuery().data ?? EMPTY_SELECT_OPTIONS;
   const [searchProducts, setSearchProducts] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("all");
   const [activeSerialProduct, setActiveSerialProduct] =
     useState<ActiveSerialProduct | null>(null);
+  const [labelOpen, setLabelOpen] = useState(false);
+  const scanning = scannerEnabled && !activeSerialProduct && !labelOpen;
+  // A delayed lookup from before payment must never enter the next cart,
+  // even if the payment dialog has closed by the time the request finishes.
+  const scanSession = useRef({ active: false, generation: 0 });
+  useLayoutEffect(() => {
+    const session = scanSession.current;
+    session.active = scanning;
+    session.generation++;
+    return () => { session.active = false; };
+  }, [scanning]);
+  const scanScope = useCallback(() =>
+    scanSession.current.active && !dialogBlocksShortcut(null)
+      ? `${scanSession.current.generation}:${productCatalogScope()}`
+      : null, []);
 
   const catalog = useCatalogPage({ search: searchProducts, categoryId: selectedCategory, status: "active" }, true);
   const products = catalog.data ?? EMPTY_PRODUCT_LIST;
@@ -83,72 +89,13 @@ export function ProductList({
     (category) => category.status === "active",
   );
 
-  /**
-   * Grid click → default sale unit. A plain click adds the server's
-   * default sale unit (often the base unit — identical to the old
-   * behavior); sell-units are fetched lazily here and cached. When they
-   * cannot be fetched (offline), the base-unit line is added exactly as
-   * before packaging-unit selling existed.
-   */
-  const handleAdd = useCallback(
-    async (product: ProductType) => {
-      const variant = product.variants[0];
-      if (!variant || variant.id === undefined) {
-        return false;
-      }
-      const unit = await resolveDefaultSaleUnit(variant.id);
-      const baseQuantity = unit?.conversionFactor ?? 1;
-      if (!navigator.onLine) {
-        const allowance = await checkOfflineCart(variant.id, baseQuantity);
-        if (!allowance.allowed) {
-          toast.add({ type: "error", description: allowance.reason, priority: "high" });
-          return false;
-        }
-      }
-      // P3 Phase 2 (D10): offline batch selling requires cached batch truth —
-      // a batch line without it is blocked (mirrors the serial hard block).
-      // The FEFO-first cached batch attaches automatically; the cashier can
-      // re-pick from the cached list on the cart line.
-      if (!navigator.onLine && product.trackingType === "batch") {
-        const cached = await readVariantBatches(variant.id ?? 0);
-        if (!cached || cached.length === 0) {
-          toast.add({
-            type: "error",
-            description: `${product.name}: no cached batch info offline.`,
-            priority: "high",
-          });
-          return false;
-        }
-        if (
-          !productCatalogActions.tryTakeVariantStock(variant.id, baseQuantity)
-        ) {
-          toast.add({
-            type: "error",
-            description: `${product.name}: not enough stock available.`,
-            priority: "high",
-          });
-          return false;
-        }
-        addToCart(product, unit ?? undefined);
-        const first = cached[0]!;
-        useCartStore
-          .getState()
-          .setLineBatch(variant.id, { id: first.id, batchNumber: first.batchNumber });
-        return true;
-      }
-      if (!productCatalogActions.tryTakeVariantStock(variant.id, baseQuantity)) {
-        toast.add({
-          type: "error",
-          description: `${product.name}: not enough stock available.`,
-          priority: "high",
-        });
-        return false;
-      }
-      addToCart(product, unit ?? undefined);
-      return true;
-    },
-    [addToCart],
-  );
+  const handleAdd = useCallback(async (product: ProductType) => {
+    const result = await addCatalogItem(product);
+    if (result !== true) {
+      toast.add({ type: "error", title: product.name, description: result.error, priority: "high" });
+    }
+    return result;
+  }, []);
 
   /**
    * Module scan handler — the scanner service only IDENTIFIES a barcode;
@@ -157,6 +104,8 @@ export function ProductList({
    */
   const handleResolved = useCallback(
     async (match: LookupMatch) => {
+      const scope = scanScope();
+      const canAdd = () => scope !== null && scope === scanScope();
       const findRow = (catalog: ProductType[]) =>
         catalog
           .flatMap((product) =>
@@ -165,6 +114,7 @@ export function ProductList({
           .find(({ variant }) => variant.id === match.variantId);
 
       const matchProduct = await findCatalogVariant(match.variantId);
+      if (!canAdd()) throw new Error("Register changed. Scan this item again.");
       const row = findRow(matchProduct ? [matchProduct] : []);
       if (!row) {
         throw new Error(`${match.productName} is not in the loaded catalog.`);
@@ -194,81 +144,29 @@ export function ProductList({
           product.trackingType === "serial" || product.trackingType === "batch"))
         throw Error("Review the existing selling unit before scanning another package.");
       if (product.trackingType === "serial") {
-        setSearchProducts("");
+        if (registerOffline()) throw Error("Reconnect to select serial numbers.");
         setActiveSerialProduct({ product, variantId: variant.id,
           ...(window.ezposDesktop && scannedUnit && {scannedUnit:{
             ...scannedUnit,uomConversionId:scannedUnit.conversionId}}) });
         return;
       }
-      if (!navigator.onLine) {
-        const allowance = await checkOfflineCart(variant.id, quantity);
-        if (!allowance.allowed) throw new Error(allowance.reason);
-      }
-      const reserve = () => {
-        if (!productCatalogActions.tryTakeVariantStock(match.variantId, quantity)) {
-          throw new Error(`${product.name} is out of stock.`);
-        }
-      };
-      // P3 Phase 2 (D10): offline batch scans need cached batch truth and
-      // auto-attach the FEFO-first cached batch (server re-validates at sync).
-      if (!navigator.onLine && product.trackingType === "batch") {
-        const cached = await readVariantBatches(variant.id ?? 0);
-        if (!cached || cached.length === 0) {
-          setSearchProducts("");
-          throw new Error(
-            `${product.name}: no cached batch info offline.`,
-          );
-        }
-        reserve();
-        const batchVariantName = buildVariantName(product.name, variant.options);
-        addToCart(
-          { ...product, name: batchVariantName, variants: [variant] },
-          scannedUnit
-            ? {
-                uomConversionId: scannedUnit.conversionId,
-                unitName: scannedUnit.unitName,
-                unitAbbreviation: scannedUnit.unitAbbreviation,
-                conversionFactor: scannedUnit.conversionFactor,
-                salePrice: scannedUnit.salePrice,
-              }
-            : undefined,
-          weightQuantity && weightQuantity > 0 ? weightQuantity : undefined,
-        );
-        useCartStore
-          .getState()
-          .setLineBatch(variant.id ?? 0, { id: cached[0]!.id, batchNumber: cached[0]!.batchNumber });
-        setSearchProducts("");
-        toast.add({
-          description: `${batchVariantName} ← batch ${cached[0]!.batchNumber} added.`,
-        });
-        return;
-      }
-
       const variantName = buildVariantName(product.name, variant.options);
-      reserve();
-      if (weightQuantity !== null && weightQuantity > 0) {
-        addToCart({ ...product, name: variantName, variants: [variant] }, undefined, weightQuantity);
-        embeddedWeightRef.current = null;
-        setSearchProducts("");
-        toast.add({ description: `${variantName} × ${weightQuantity} added.` });
-        return;
-      }
-      addToCart(
+      const enteredQuantity = weightQuantity && weightQuantity > 0 ? weightQuantity : 1;
+      embeddedWeightRef.current = null;
+      const result = await addCatalogItem(
         { ...product, name: variantName, variants: [variant] },
-        scannedUnit
-          ? {
-              uomConversionId: scannedUnit.conversionId,
-              unitName: scannedUnit.unitName,
-              unitAbbreviation: scannedUnit.unitAbbreviation,
-              conversionFactor: scannedUnit.conversionFactor,
-              salePrice: scannedUnit.salePrice,
-            }
-          : undefined,
+        {
+          enteredQuantity,
+          canAdd,
+          unit: scannedUnit ? { ...scannedUnit, uomConversionId: scannedUnit.conversionId } : null,
+        },
       );
-      setSearchProducts("");
-      toast.add({ description: `${variantName} added to cart.` });
+      if (result !== true) throw Error(result.error);
+      toast.add({ description: weightQuantity && weightQuantity > 0
+        ? `${variantName} × ${weightQuantity} added.`
+        : `${variantName} added to cart.` });
     },
-    [addToCart],
+    [scanScope],
   );
 
   const lookup = lookupRegisterBarcode;
@@ -340,10 +238,16 @@ export function ProductList({
 
   const scanner = useBarcodeScanner({
     capture: "window",
-    enabled: scannerEnabled,
+    enabled: scanning,
+    captureScope: scanScope,
+    windowBlocked: dialogBlocksShortcut,
+    wedge: { acceptTab: true },
     lookup: resolveScan,
     onResolve: handleResolved,
   });
+  // F6 may follow the scan terminator before React commits a new render.
+  // Read directly from the queue when opening payment.
+  useImperativeHandle(pendingScanRef, () => () => scanner.scanner.getState().pending > 0, [scanner.scanner]);
 
   // Scan outcome → toast (spec §16: never silently ignore failed scans).
   const lastHandledEventId = useRef(0);
@@ -374,9 +278,9 @@ export function ProductList({
   // Search-box Enter: exact codes go straight to the scanner; product-name
   // searches stay a filter (typing search + Enter must not error-toast when
   // the as-you-type list already shows results).
-  const handleSearchEnter = (text: string) => {
+  const handleSearchEnter = (text: string, burst: boolean) => {
     const query = text.trim().toLowerCase();
-    if (!query) return;
+    if (!query || !scanScope()) return;
     const isExactCode = products.some((product) =>
       product.variants.some(
         (variant) =>
@@ -384,14 +288,13 @@ export function ProductList({
           variant.sku.trim().toLowerCase() === query,
       ),
     );
-    if (isExactCode) {
-      scanner.handleScan(text);
-      return;
-    }
     const nameHits = products.some((product) =>
       product.name.toLowerCase().includes(query),
     );
-    if (nameHits && filteredProducts.length > 0) return;
+    if (!burst && !isExactCode && nameHits && filteredProducts.length > 0) return;
+    // Clear as soon as a code is submitted. Waiting for the network would
+    // concatenate rapid scans or erase a new search when the first resolves.
+    setSearchProducts("");
     scanner.handleScan(text);
   };
 
@@ -423,12 +326,26 @@ export function ProductList({
         className="shrink-0 px-4 pt-2 sm:px-5"
       />
       <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-4">
-        <div className="mb-2 flex items-center justify-between gap-3">
+        <div className={`mb-2 flex items-center justify-between gap-3${window.ezposDesktop?.printLabel ? " flex-wrap" : ""}`}>
           <h2 className="text-sm font-medium text-muted-foreground">
             Products
           </h2>
           {window.ezposDesktop && !catalog.isPending &&
             <WindowsStockAge checkedAt={catalog.checkedAt} failed={catalog.isError} />}
+          {window.ezposDesktop?.printLabel && (
+            <button type="button" className="rounded border px-3 py-2 text-sm disabled:opacity-50"
+              disabled={!scanning || scanner.state.pending > 0}
+              onClick={() => { if (!scanner.scanner.getState().pending) setLabelOpen(true); }}>
+              Print label
+            </button>
+          )}
+          {labelOpen && (
+            <WindowsLabelDialog
+              products={filteredProducts}
+              checkedAt={scannerEnabled && !catalog.isError && !catalog.isFetching ? catalog.checkedAt : undefined}
+              close={() => setLabelOpen(false)}
+            />
+          )}
           <span
             className="whitespace-nowrap text-xs text-muted-foreground"
             aria-live="polite"

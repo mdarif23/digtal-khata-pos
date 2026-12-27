@@ -574,11 +574,18 @@ describe("saleVoid integration", { skip: !runIntegration }, () => {
     assert.equal(sale.status, 201, JSON.stringify(sale.body));
     const [item] = await dbQuery("SELECT id FROM sale_items WHERE sale_id = $1", [sale.body.data.sale.id]);
     const url = `/api/sold_products/refund/${item.id}`;
+    const returnable = async () => {
+      const history = await api(owner, "GET", "/api/sold_products?page=1&pageSize=25");
+      assert.equal(history.status, 200);
+      return history.body.items.find((row: { saleItemsId: number }) => row.saleItemsId === item.id).returnableSerials;
+    };
+    assert.deepEqual(await returnable(), [first, second].map(row => ({ id: row.id, serialNumber: row.serial_number })));
     const request = {
       reason: "customer_request", disposition: "restock", quantities: [{ saleItemId: item.id, quantity: 1 }],
       serialIds: [{ saleItemId: item.id, serialIds: [first.id] }],
     };
     assert.equal((await api(owner, "POST", url, request)).status, 200);
+    assert.deepEqual(await returnable(), [{ id: second.id, serialNumber: second.serial_number }]);
     const duplicate = await api(owner, "POST", url, request);
     assert.equal(duplicate.status, 400, JSON.stringify(duplicate.body));
     assert.equal((await api(owner, "POST", url, {

@@ -1,7 +1,7 @@
 const $=id=>document.getElementById(id);
 const form=document.querySelector("form");
 const pilot=window.pilot;
-const busy=value=>document.querySelectorAll("button").forEach(b=>b.disabled=value);
+const busy=value=>document.querySelectorAll("button, #hardware select, #hardware input").forEach(b=>b.disabled=value);
 async function enter(input) {
   busy(true);
   $("message").textContent="Verifying this register…";
@@ -23,9 +23,70 @@ form.onsubmit=event=>{
 };
 $("resume").onclick=()=>enter();
 $("support").onclick=()=>pilot.support();
+const printerStatus=(text,error=false)=>{
+  $("printerStatus").textContent=text;
+  $("printerStatus").toggleAttribute("data-error",error);
+};
+function addPrinters(select,names,saved) {
+  for(const name of names) select.add(new Option(name,name));
+  // A stale assignment must remain visible until someone deliberately
+  // replaces or removes it. Never select the first available device.
+  if(saved && !names.includes(saved)) {
+    const missing=new Option("Unavailable · "+saved,saved);
+    missing.disabled=true;
+    select.add(missing);
+  }
+  select.value=saved??"";
+}
+function printerIssue() {
+  const receipt=$("printers"), label=$("labelPrinter");
+  if(receipt.selectedOptions[0]?.disabled || label.selectedOptions[0]?.disabled)
+    return "A saved printer is unavailable. Reconnect it and reopen setup, or change the selection before saving.";
+  if(label.value && receipt.value.trim().toLowerCase()===label.value.trim().toLowerCase())
+    return "Choose separate receipt and label printers.";
+  if($("paperSensor").checked) {
+    if(!receipt.value) return "Select a receipt printer before enabling the sensor.";
+    if(!/^USB\d+$/.test($("paperPort").value))
+      return "Enter the verified Windows port, starting with USB followed by digits.";
+    if(!/^VID_[0-9a-f]{4}&PID_[0-9a-f]{4}(&MI_[0-9a-f]{2})?$/i.test($("paperModel").value))
+      return "Enter the verified USB model ID including VID, PID and the optional MI suffix.";
+  }
+  return "";
+}
+function showSensor(sensor) {
+  $("paperSensor").checked=!!sensor;
+  $("sensorFields").hidden=!sensor;
+  $("paperPort").value=sensor?.port??"";
+  $("paperModel").value=sensor?.usbModel??"";
+  if(sensor) $("sensorSettings").open=true;
+}
+$("hardware").onchange=event=>{
+  const cleared=event.target===$("printers") && $("paperSensor").checked;
+  if(event.target===$("printers")) {
+    showSensor();
+    $("autoDrawer").checked=false;
+  }
+  if(event.target===$("paperSensor")) $("sensorFields").hidden=!$("paperSensor").checked;
+  const issue=printerIssue();
+  printerStatus(issue || (cleared ? "Receipt printer changed. Saving will clear the previous sensor assignment." : ""),!!issue);
+};
+$("sensorFields").onkeydown=event=>{
+  if(event.key==="Enter") event.preventDefault();
+};
 $("save").onclick=async()=>{
-  try { await pilot.printer($("printers").value, Number($("width").value)); $("message").textContent="Printer saved."; }
-  catch { $("message").textContent="Select an available receipt printer."; }
+  const issue=printerIssue();
+  if(issue) return printerStatus(issue,true);
+  if(!$("printers").value) return printerStatus("Select a receipt printer before saving.",true);
+  const queue=$("printers").value;
+  const sensor=$("paperSensor").checked ? {queue,port:$("paperPort").value,usbModel:$("paperModel").value} : null;
+  busy(true);
+  try {
+    await pilot.printer(queue,Number($("width").value),$("labelPrinter").value,sensor,$("autoDrawer").checked);
+    if(!sensor) showSensor();
+    printerStatus("Printer settings saved.");
+  } catch {
+    printerStatus("Could not save printer settings. Check the printer assignments and reopen setup.",true);
+  } finally { busy(false); }
 };
 pilot.info().then(info=>{
   $("state").textContent="Local storage ready · v"+info.version;
@@ -35,7 +96,16 @@ pilot.info().then(info=>{
     form.elements[field].readOnly=true;
   }
   $("resume").hidden=!info.canResume;
-  for (const name of info.printers) $("printers").add(new Option(name,name,false,name===info.printer));
+  addPrinters($("printers"),info.printers,info.printer);
+  addPrinters($("labelPrinter"),info.printers,info.labelPrinter);
   $("width").value=String(info.width);
+  $("autoDrawer").checked=info.autoDrawer===true;
+  const stale=info.receiptPaperSensor && info.receiptPaperSensor.queue!==info.printer;
+  showSensor(stale ? undefined : info.receiptPaperSensor);
+  const issue=printerIssue() || (stale ? "The saved sensor belongs to another printer. Saving will clear it." : "");
+  if(issue) {
+    $("hardware").open=true;
+    printerStatus(issue,true);
+  }
   busy(false);
 }).catch(()=>{$("state").textContent="Protected storage is unavailable. Close and reopen ezPos. Keep this profile and contact support if the problem continues.";});

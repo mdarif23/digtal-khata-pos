@@ -8,14 +8,14 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
   DialogClose,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import axios from "../../../../api/axios.js";
 
 export function SerialPickerDialog(props:Parameters<typeof WebSerialPickerDialog>[0]){
-  if(!window.ezposDesktop) return <WebSerialPickerDialog {...props}/>;
+  if (!props.serialDialogOpen) return null;
+  if(!window.ezposDesktop) return <WebSerialPickerDialog key={props.variantId} {...props}/>;
   return props.serialDialogOpen ? <WindowsStockPicker key={props.variantId}
     kind="serial" variantId={props.variantId} selected={props.selected}
     apply={props.onConfirm} close={()=>props.setSerialDialogOpen(false)}/> : null;
@@ -38,18 +38,36 @@ function WebSerialPickerDialog({
   const [picked, setPicked] = useState<string[]>(selected);
   const [search, setSearch] = useState("");
   const [error, setError] = useState("");
+  const [status, setStatus] = useState<"loading" | "error" | "ready">("loading");
+  const [attempt, setAttempt] = useState(0);
 
-  // load fresh data every time the dialog opens
+  // A receipt or a sale can change this list while the product grid is open.
+  // Each open/refresh must read the current branch and ignore late replies.
   useEffect(() => {
-    if (!serialDialogOpen) return;
-    setPicked(selected);
-    setSearch("");
+    const controller = new AbortController();
+    setStatus("loading");
+    setAvailable([]);
     setError("");
-    axios
-      .get(`variants/${variantId}/serials`)
-      .then((res) => setAvailable(res.data))
-      .catch(() => setError("Could not load serial numbers"));
-  }, [serialDialogOpen, variantId]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!variantId || !navigator.onLine) {
+      setStatus("error");
+      setError(!variantId ? "Select a product option first." : "Reconnect to select serial numbers.");
+      return;
+    }
+    void axios.get<string[]>(`variants/${variantId}/serials`, {
+      signal: controller.signal, timeout: 8000, params: { check: Date.now() },
+    }).then(({ data }) => {
+      if (controller.signal.aborted) return;
+      if (!Array.isArray(data) || data.some(value => typeof value !== "string"))
+        throw Error("Invalid serial number list");
+      setAvailable(data);
+      setStatus("ready");
+    }).catch(() => {
+      if (controller.signal.aborted) return;
+      setStatus("error");
+      setError("Could not load serial numbers. Check your connection and refresh.");
+    });
+    return () => controller.abort();
+  }, [variantId, attempt]);
 
   const toggle = (serial: string) =>
     setPicked((prev) =>
@@ -75,13 +93,14 @@ function WebSerialPickerDialog({
   const visible = available.filter((s) =>
     s.toLowerCase().includes(search.toLowerCase()),
   );
+  const unavailable = status === "ready" ? picked.filter(serial => !available.includes(serial)) : [];
   return (
     <Dialog open={serialDialogOpen} onOpenChange={setSerialDialogOpen}>
       <DialogContent className="sm:max-w-md z-100">
         <DialogHeader>
           <DialogTitle>Select serial numbers</DialogTitle>
           <DialogDescription>
-            Selected: {picked.length} · In stock: {available.length}
+            Selected: {picked.length}{status === "ready" && ` · In stock: ${available.length}`}
           </DialogDescription>
         </DialogHeader>
 
@@ -93,11 +112,21 @@ function WebSerialPickerDialog({
           onKeyDown={(e) => {
             if (e.key === "Enter") {
               e.preventDefault(); // must not submit the cart form
-              handleScan(search);
+              if (status === "ready") handleScan(search);
             }
           }}
         />
-        {error && <p className="text-sm text-red-500">{error}</p>}
+        {status === "loading" && <p role="status">Loading serial numbers…</p>}
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        {unavailable.length > 0 && (
+          <div role="alert" className="text-sm text-destructive">
+            No longer available: {unavailable.join(", ")}
+            <Button type="button" variant="outline" size="sm"
+              onClick={() => setPicked(picked.filter(value => available.includes(value)))}>
+              Remove unavailable serials
+            </Button>
+          </div>
+        )}
 
         <div className="max-h-64 space-y-1 overflow-y-auto">
           {visible.map((serial) => (
@@ -113,14 +142,18 @@ function WebSerialPickerDialog({
               <span>{serial}</span>
             </label>
           ))}
-          {visible.length === 0 && (
+          {status === "ready" && visible.length === 0 && (
             <p className="text-sm text-muted-foreground">
-              No serial numbers found
+              {search ? "No serial numbers match your search." : "No serial numbers available at this location."}
             </p>
           )}
         </div>
 
         <DialogFooter>
+          <Button type="button" variant="outline" disabled={status === "loading"}
+            onClick={() => { setSearch(""); setAttempt(n => n + 1); }}>
+            Refresh serials
+          </Button>
           <DialogClose
             render={
               <Button type="button" variant="outline">
@@ -130,7 +163,7 @@ function WebSerialPickerDialog({
           />
           <Button
             type="button"
-            disabled={picked.length === 0}
+            disabled={status !== "ready" || picked.length === 0 || unavailable.length > 0}
             onClick={() => {
               if (onConfirm(picked) === false) return;
               setSerialDialogOpen(false);

@@ -71,6 +71,9 @@ export default function DashboardComponent() {
   // The backend validates the selection against assignments on every call.
   const locations = useSessionStore((state) => state.locations);
   const [locationId, setLocationId] = useState<number | undefined>(undefined);
+  const scope = `${range}:${locationId ?? "all"}`;
+  const [loadedScope, setLoadedScope] = useState<string | null>(null);
+  const matchesScope = loadedScope === scope;
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const requestId = useRef(0);
   const { hasPermission } = usePermissions();
@@ -91,9 +94,10 @@ export default function DashboardComponent() {
   const loadDashboard = useCallback(async (background = false) => {
     const activeRequestId = ++requestId.current;
     if (!background) setLoading(true);
-    setError(null);
+    if (!background) setError(null);
     try {
       const { data } = await axios.get<SummaryResponse>("/dashboard_summary", {
+        timeout: 15_000,
         params: {
           period: range,
           staleDays,
@@ -106,6 +110,8 @@ export default function DashboardComponent() {
       }
       if (requestId.current !== activeRequestId) return;
       setDashboard(normalizeDashboard(data));
+      setLoadedScope(scope);
+      setError(null);
       setLastUpdated(new Date());
     } catch (loadError: unknown) {
       if (requestId.current !== activeRequestId) return;
@@ -123,7 +129,7 @@ export default function DashboardComponent() {
     } finally {
       if (requestId.current === activeRequestId) setLoading(false);
     }
-  }, [range, staleDays, staleLimit, locationId]);
+  }, [range, staleDays, staleLimit, locationId, scope]);
 
   useEffect(() => {
     void loadDashboard();
@@ -239,7 +245,7 @@ export default function DashboardComponent() {
             </p>
             <p className="mt-1 text-xs text-muted-foreground/80">
               Auto-refreshes every minute
-              {lastUpdated
+              {matchesScope && lastUpdated
                 ? ` · Updated ${new Intl.DateTimeFormat("en-BD", {
                     hour: "numeric",
                     minute: "2-digit",
@@ -309,7 +315,7 @@ export default function DashboardComponent() {
             <button
               type="button"
               onClick={exportCsv}
-              disabled={loading}
+              disabled={loading || !matchesScope || error !== null}
               className="inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-3.5 text-sm font-medium text-primary-foreground shadow-sm transition hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-60"
             >
               <Download aria-hidden="true" className="size-4" />
@@ -368,7 +374,7 @@ export default function DashboardComponent() {
             className="flex flex-col gap-3 rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
           >
             <p className="text-sm text-destructive">
-              Dashboard data could not be refreshed. {error}
+              Dashboard data could not be refreshed. {matchesScope && "Showing the last available figures. "}{error}
             </p>
             <button
               type="button"
@@ -380,6 +386,8 @@ export default function DashboardComponent() {
           </div>
         ) : null}
 
+        {!matchesScope && loading && <p role="status">Loading dashboard…</p>}
+        {matchesScope && <>
         <section
           aria-label={`${periodLabel} financial summary`}
           className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"
@@ -457,7 +465,7 @@ export default function DashboardComponent() {
           <article className="min-w-0 rounded-xl border border-border bg-card p-5 shadow-xs sm:p-6">
             <SectionHeading
               title="Payment methods"
-              description={`Payments recorded · ${periodLabel.toLowerCase()}.`}
+              description={`Includes due collections. Merchandise refunds are shown separately · ${periodLabel.toLowerCase()}.`}
             />
             {dashboard.paymentBreakdown.length ? (
               <ul className="mt-5 space-y-4">
@@ -1062,6 +1070,7 @@ export default function DashboardComponent() {
             )}
           </article>
         </section>
+        </>}
       </div>
     </div>
   );

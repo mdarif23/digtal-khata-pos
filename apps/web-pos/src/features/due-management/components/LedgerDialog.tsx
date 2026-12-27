@@ -24,12 +24,13 @@ import {
   useCustomerLedger,
   useSupplierLedger,
 } from "../hooks/useDueManagement";
-import { formatCurrency, formatDate } from "@/lib/format";
+import { formatCurrency } from "@/lib/format";
+import { formatBusinessDate } from "../lib/format";
 
 const TYPE_LABELS: Record<string, string> = {
   invoice: "Sale invoice",
-  payment: "Payment received",
-  refund: "Refund / credit",
+  payment: "Payment",
+  refund: "Return",
   purchase: "Purchase invoice",
   return: "Purchase return",
   cancellation: "Cancelled outstanding quantity",
@@ -38,10 +39,12 @@ const TYPE_LABELS: Record<string, string> = {
 };
 
 function LedgerTable({
+  timezone,
   isLoading,
   isError,
   transactions,
 }: {
+  timezone: string | undefined;
   isLoading: boolean;
   isError: boolean;
   transactions: import("../api/dueManagement.api").LedgerTransaction[];
@@ -86,7 +89,7 @@ function LedgerTable({
         <TableBody>
           {transactions.map((transaction, index) => (
             <TableRow key={`${transaction.type}-${transaction.relatedId ?? index}`}>
-              <TableCell>{formatDate(transaction.transactionDate)}</TableCell>
+              <TableCell>{formatBusinessDate(transaction.transactionDate, timezone)}</TableCell>
               <TableCell>
                 <span
                   className={
@@ -95,7 +98,7 @@ function LedgerTable({
                       : "font-medium text-success"
                   }
                 >
-                  {TYPE_LABELS[transaction.type] ?? transaction.type}
+                  {transaction.description ?? TYPE_LABELS[transaction.type] ?? transaction.type}
                 </span>
               </TableCell>
               <TableCell className="font-mono text-xs">
@@ -185,8 +188,8 @@ export function LedgerDialog({
           </DialogTitle>
           <DialogDescription>
             {kind === "customer"
-              ? "Charges (sales) are debits; payments and refunds received are credits. Built from actual transaction history."
-              : "Purchases are debits; payments made and purchase returns are credits. Built from actual transaction history."}
+              ? "Invoices increase the balance. Payments and returns applied to unpaid amounts reduce it. Refunds paid out and store credit are tracked separately."
+              : "Purchases increase the balance. Payments to the supplier and purchase returns reduce it."}
           </DialogDescription>
         </DialogHeader>
 
@@ -239,6 +242,7 @@ export function LedgerDialog({
         ) : null}
 
         <LedgerTable
+          timezone={ledger.data?.timezone}
           isLoading={ledger.isLoading}
           isError={ledger.isError}
           transactions={transactions}

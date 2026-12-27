@@ -6,9 +6,11 @@ import { env } from "./config/env.js";
 import { storeEndpoint } from "./store/endpoint.js";
 import { startRuntime, stopRuntime } from "./store/runtime.js";
 import { buildApp } from "./app.js";
-import { pool } from "./db/schema/index.js";
+import { databasePoolStats, pool } from "./db/schema/index.js";
+import { createApiDiagnostics } from "./services/apiDiagnostics.js";
+import { stopEventStreams, eventStreamCount } from "./services/eventStreams.js";
 import { ensureRbacSeed } from "./rbac/seed.js";
-import { startScheduler, stopScheduler } from "./jobs/scheduler.js";
+import { schedulerStats, startScheduler, stopScheduler } from "./jobs/scheduler.js";
 import { bootstrapPlatformAdmin } from "./services/platformAdminBootstrap.js";
 import {
   isSyncEnabled,
@@ -22,7 +24,11 @@ try {
   if (!env.syncEnabled) throw new Error("Database profile or schema mismatch. Check migrations and runtime configuration.");
   console.error("Store identity unavailable. Recovery mode preserves existing receipts.");
 }
-const app = buildApp();
+const diagnostics = createApiDiagnostics({
+  pool: databasePoolStats, streams: eventStreamCount, scheduler: schedulerStats,
+  slowMs: env.slowRequestMs, intervalMs: env.diagnosticsIntervalMs,
+});
+const app = buildApp(diagnostics);
 
 // Configurable for local development so the website (3001), POS frontend,
 // and a second backend instance can run alongside the default port.
@@ -56,6 +62,7 @@ try {
   throw error;
 }
 console.log(`server is running on PORT ${port}`);
+const stopDiagnostics = diagnostics.start();
 
 if (!env.syncEnabled) {
   ensureRbacSeed().catch((err) => {
@@ -74,10 +81,15 @@ if (isSyncEnabled()) {
 
 // Graceful shutdown: stop accepting connections, let in-flight requests (and
 // their database transactions) finish, then close the connection pool.
+let draining = false;
 async function shutdown(signal: string) {
+  if (draining) return;
+  draining = true;
   console.log(`${signal} received — shutting down gracefully.`);
+  stopDiagnostics();
   stopScheduler();
   stopSyncAgent();
+  stopEventStreams();
   server.close(async () => {
     try {
       await stopRuntime();

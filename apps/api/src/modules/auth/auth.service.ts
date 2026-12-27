@@ -1,5 +1,5 @@
 import { SignJWT, jwtVerify } from "jose";
-import { and, desc, eq, gt, inArray, isNull } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import { db } from "../../db/schema/index.js";
 import { users } from "../../db/schema/users.js";
 import { userRoles } from "../../db/schema/userRoles.js";
@@ -90,10 +90,11 @@ async function issueRefreshToken(
   userId: number,
   storeVersion: string | undefined,
   meta: { ip?: string | undefined; userAgent?: string | undefined },
+  writer: Pick<typeof db, "insert"> = db,
 ): Promise<{ refreshToken: string; expiresAt: Date }> {
   const refreshToken = generateOpaqueToken();
   const expiresAt = addDays(new Date(), env.refreshTokenTtlDays);
-  await db.insert(refreshTokens).values({
+  await writer.insert(refreshTokens).values({
     userId,
     tokenHash: hashToken(refreshToken),
     storeVersion: storeVersion ?? null,
@@ -415,6 +416,10 @@ export async function loginUser(
  */
 export const REFRESH_REUSE_GRACE_MS = 30_000;
 
+// Another tab may already have set a new refresh cookie. Reject the stale
+// credential without sending a deletion cookie that could overwrite it.
+export class ConcurrentRefreshError extends UnauthorizedError {}
+
 /**
  * Pure decision for a presented token whose stored record is already revoked:
  * should reuse trigger revoking ALL of the user's sessions?
@@ -462,12 +467,13 @@ export async function rotateRefreshToken(
   }
 
   if (stored.revokedAt !== null) {
-    if (classifyRevokedTokenReuse(stored.revokedAt) === "immediate") {
-      await revokeAllRefreshTokensForUser(stored.userId);
-      console.warn(
-        `Refresh-token reuse (post-grace) detected for user ${stored.userId}; all sessions revoked.`,
-      );
+    if (classifyRevokedTokenReuse(stored.revokedAt) === "grace") {
+      throw new ConcurrentRefreshError("Your session is invalid or has expired.");
     }
+    await revokeAllRefreshTokensForUser(stored.userId);
+    console.warn(
+      `Refresh-token reuse (post-grace) detected for user ${stored.userId}; all sessions revoked.`,
+    );
     throw new UnauthorizedError("Your session is invalid or has expired.");
   }
 
@@ -496,21 +502,22 @@ export async function rotateRefreshToken(
   if (env.syncEnabled && (!access || access.version !== stored.storeVersion)) {
     throw new UnauthorizedError("Your store access changed or expired. Sign in again.");
   }
-  // Atomic claim: exactly one concurrent rotation wins. A loser observes
-  // zero updated rows and falls into the (grace) reuse path.
-  const claimed = await db
-    .update(refreshTokens)
-    .set({ revokedAt: new Date() })
-    .where(
-      and(eq(refreshTokens.id, stored.id), isNull(refreshTokens.revokedAt)),
-    )
-    .returning({ id: refreshTokens.id });
-  if (claimed.length === 0) {
-    throw new UnauthorizedError("Your session is invalid or has expired.");
-  }
-
   const accessToken = await issueAccessToken(user.id, access?.version);
-  const refresh = await issueRefreshToken(user.id, access?.version, meta);
+  // Claim and replace on one connection. An interrupted insert rolls back
+  // the claim so the browser can retry with its existing credential.
+  const refresh = await db.transaction(async (tx) => {
+    const claimed = await tx
+      .update(refreshTokens)
+      .set({ revokedAt: new Date() })
+      .where(
+        and(eq(refreshTokens.id, stored.id), isNull(refreshTokens.revokedAt)),
+      )
+      .returning({ id: refreshTokens.id });
+    if (claimed.length === 0) {
+      throw new ConcurrentRefreshError("Your session is invalid or has expired.");
+    }
+    return issueRefreshToken(user.id, access?.version, meta, tx);
+  });
 
   return {
     user: toSafeUser(user),
@@ -571,32 +578,19 @@ export async function getCurrentUserContext(
       ),
     );
 
-  const openSubscriptions =
-    memberships.length === 0
-      ? []
-      : await db
-          .select({
-            businessId: subscriptions.businessId,
-            status: subscriptions.status,
-            currentPeriodEnd: subscriptions.currentPeriodEnd,
-          })
-          .from(subscriptions)
-          .where(
-            and(
-              inArray(subscriptions.status, ["trialing", "active", "past_due"]),
-              inArray(
-                subscriptions.businessId,
-                memberships.map((m) => m.businessId),
-              ),
-              gt(
-                subscriptions.currentPeriodEnd,
-                new Date(Date.now() - 90 * 24 * 60 * 60 * 1000),
-              ),
-            ),
-          );
+  // Match the business middleware, including expired or suspended plans.
+  const latestSubscriptions = memberships.length === 0 ? [] : await db
+    .selectDistinctOn([subscriptions.businessId], {
+      businessId: subscriptions.businessId,
+      status: subscriptions.status,
+      currentPeriodEnd: subscriptions.currentPeriodEnd,
+    })
+    .from(subscriptions)
+    .where(inArray(subscriptions.businessId, memberships.map(m => m.businessId)))
+    .orderBy(subscriptions.businessId, desc(subscriptions.id));
 
   const subscriptionByBusiness = new Map(
-    openSubscriptions.map((sub) => [sub.businessId, sub]),
+    latestSubscriptions.map((sub) => [sub.businessId, sub]),
   );
 
   // Roles and effective permissions per business. The owner holds the
@@ -622,9 +616,9 @@ export async function getCurrentUserContext(
           .from(userRoles)
           .innerJoin(roles, eq(roles.id, userRoles.roleId))
           .where(
-            inArray(
-              userRoles.businessId,
-              memberships.map((m) => m.businessId),
+            and(
+              eq(userRoles.userId, userId),
+              inArray(userRoles.businessId, memberships.map((m) => m.businessId)),
             ),
           );
 

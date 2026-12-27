@@ -5,17 +5,18 @@ import type {
   DrawerAdapter,
   TerminalCredentials,
 } from "../types.js";
-import { DrawerKickError } from "../types.js";
+import { DrawerKickError, isQueueFault } from "../types.js";
 import {
   ackCommand,
   claimCommands,
   AuthError,
 } from "./bridgeClient.js";
 import {printerStates} from "../diagnostics/printerHealth.js";
-import {listSpoolerPrinters} from "../adapters/spoolerAdapter.js";
+import {hasUniqueQueue, listSpoolerPrinters} from "../adapters/spoolerAdapter.js";
 import {executionLog} from "./execution.js";
 import {drawerPrinter} from "../config/config.js";
 import { createDrawerAdapter } from "../adapters/index.js";
+import { printAdapter } from "../adapters/printAdapter.js";
 
 /**
  * The command loop: claim → validate → execute → acknowledge.
@@ -37,14 +38,16 @@ export interface LoopHooks {
   onError?: (message: string) => void;
 }
 
-/**
- * Executes one claim/execute/ack cycle. Returns the number of commands
- * handled. `adapterFactory` is a test seam — real deployments use the
- * configured-printer factory, automated tests inject scripted mock
- * adapters (master prompt §17: hardware tests run on mock adapters).
- */
+/** Override all three together so a simulated poll never queries a live queue. */
+export interface LoopIO {
+  health: (config: BridgeConfig) => ReturnType<typeof routeHealth>;
+  drawer: typeof createDrawerAdapter;
+  document: typeof printAdapter;
+}
+
 let lastQueueCheck:{name:string;at:number;queue:string}|undefined;
-export function routeHealth(config:BridgeConfig,enumerate=listSpoolerPrinters){
+export function routeHealth(config:BridgeConfig, enumerate=listSpoolerPrinters,
+  health=enumerate===listSpoolerPrinters ? printerStates : undefined){
   const output=drawerPrinter(config);
   const version="0.1.0";
   if(!output)return {version,route:"unassigned",queue:"unknown"};
@@ -52,23 +55,29 @@ export function routeHealth(config:BridgeConfig,enumerate=listSpoolerPrinters){
   const name=output.printerName??"";
   if(!lastQueueCheck||lastQueueCheck.name!==name||Date.now()<lastQueueCheck.at||Date.now()-lastQueueCheck.at>=30000){
     let queue="unavailable";
-    try{queue=enumerate().filter(n=>n===name).length===1?"listed":"missing";}catch{/* No probe transmission. */}
+    try{queue=hasUniqueQueue(enumerate(),name)?"unknown":"missing";}catch{/* No probe transmission. */}
     const sample={name,at:Date.now(),queue};
     lastQueueCheck=sample;
-    if(enumerate===listSpoolerPrinters && queue==="listed"){
+    if(health && queue==="unknown"){
       // Poll asynchronously so an unresponsive driver cannot delay command acknowledgement.
-      void printerStates().then(states=>{sample.queue=states.get(name)??"listed";}).catch(()=>{});
+      void Promise.resolve().then(()=>health(name)).then(states=>{
+        sample.queue=states.get(name)??"unknown";
+      }).catch(()=>{sample.queue="unavailable";});
     }
   }
   return {version,route:"spooler",queue:lastQueueCheck.queue};
 }
 
+/** Execute one claim/execute/ack cycle. The factory form supports drawer-only tests. */
 export async function runOnce(
   config: BridgeConfig,
   credentials: TerminalCredentials,
   hooks: LoopHooks = {},
-  adapterFactory: (printer: BridgeConfig["printers"][number]) => DrawerAdapter = createDrawerAdapter,
+  io: LoopIO | typeof createDrawerAdapter = createDrawerAdapter,
 ): Promise<number> {
+  const { health, drawer, document } = typeof io === "function"
+    ? { health: routeHealth, drawer: io, document: printAdapter }
+    : io;
   const journal=executionLog(config,credentials);
   for(const result of journal.pending()){
     try{
@@ -76,9 +85,9 @@ export async function runOnce(
       if(ack.id===result.id && ack.status===result.status && ack.terminalId===credentials.terminalId) journal.confirmed(result.id);
     }catch(error){ if(error instanceof AuthError) throw error; }
   }
-  const commands = await claimCommands(config.backendUrl, credentials,routeHealth(config));
+  const commands = await claimCommands(config.backendUrl, credentials, health(config));
   for (const command of commands) {
-    await executeCommand(config, credentials, command, hooks, adapterFactory);
+    await executeCommand(config, credentials, command, hooks, drawer, document);
   }
   return commands.length;
 }
@@ -88,7 +97,8 @@ export async function executeCommand(
   credentials: TerminalCredentials,
   command: BridgeCommand,
   hooks: LoopHooks = {},
-  adapterFactory: (printer: BridgeConfig["printers"][number]) => DrawerAdapter = createDrawerAdapter,
+  adapterFactory: typeof createDrawerAdapter = createDrawerAdapter,
+  documentFactory: typeof printAdapter = printAdapter,
 ): Promise<void> {
   const log = hooks.log ?? (() => undefined);
   const onError = hooks.onError ?? log;
@@ -120,7 +130,8 @@ export async function executeCommand(
     onError("Ignoring an unclaimed command or a command for another terminal.");
     return;
   }
-  if (command.type !== "drawer_open") {
+  const document = command.type === "print_label" || command.type === "print_receipt";
+  if (!document && command.type !== "drawer_open") {
     await ack("failed", { reason: `unsupported command type ${command.type}` });
     return;
   }
@@ -131,9 +142,9 @@ export async function executeCommand(
   }
   if (!await ack("validated")) return;
 
-  const adapter: DrawerAdapter | null = pickAdapter(config, adapterFactory);
+  const adapter = document ? documentFactory(config, command) : pickAdapter(config, adapterFactory);
   if (adapter === null) {
-    await ack("failed", { reason: "Select one drawer printer on this bridge" });
+    await ack("failed", { reason: document ? "Check the assigned print queue and paper format" : "Select one drawer printer on this bridge" });
     return;
   }
 
@@ -166,7 +177,7 @@ export async function executeCommand(
     // Bytes were handed to the printer/spooler — report completed with the
     // honest caveat that no drawer-open sensor confirms the physics.
     if (!await settle("completed", result.detail)) return;
-    log(`Command #${command.id}: drawer kick delivered via ${String(result.detail.adapter)}.`);
+    log(`Command #${command.id}: ${document ? command.type : "drawer kick"} delivered via ${String(result.detail.adapter)}.`);
   } catch (error) {
     if (error instanceof AuthError) throw error;
     // A storage or reporting failure cannot change the physical outcome.
@@ -174,7 +185,10 @@ export async function executeCommand(
     if(outcomeRecorded||!dispatchStarted)throw error;
     if (error instanceof DrawerKickError && !error.bytesSent) {
       // Nothing left this machine — a plain, retryable failure.
-      await settle("failed", { adapter: adapter.printer.kind, error: error.message });
+      await settle("failed", {
+        adapter: adapter.printer.kind, error: error.message,
+        ...(isQueueFault(error.queue) && { queue: error.queue }),
+      });
       onError(`Command #${command.id}: ${error.message}`);
       return;
     }
@@ -189,12 +203,14 @@ export async function executeCommand(
 /** A stale or ambiguous assignment must never fall back to another queue. */
 function pickAdapter(
   config: BridgeConfig,
-  factory: (printer: BridgeConfig["printers"][number]) => DrawerAdapter,
+  factory: typeof createDrawerAdapter,
 ): DrawerAdapter | null {
   const printer = drawerPrinter(config);
   if (!printer) return null;
   try {
-    return factory(printer);
+    const sensor = printer.kind === "spooler" && printer.printerName === config.receiptQueue
+      ? config.receiptPaperSensor : undefined;
+    return factory(printer, sensor);
   } catch (error) {
     // Config/adapter construction errors are reported per-command; the
     // loop stays alive so a fix takes effect without a bridge restart.
@@ -214,6 +230,7 @@ function pickAdapter(
 
 export interface RunLoopOptions {
   hooks?: LoopHooks;
+  io?: LoopIO;
   /** Maximum backoff between failed cycles (ms). */
   maxBackoffMs?: number;
   /** Injected clock/sleep for tests. */
@@ -240,7 +257,7 @@ export async function runLoop(
 
   while (options.shouldStop?.() !== true) {
     try {
-      const handled = await runOnce(config, credentials, options.hooks ?? {});
+      const handled = await runOnce(config, credentials, options.hooks ?? {}, options.io);
       backoff = config.pollIntervalMs;
       if (handled > 0) {
         log(`Handled ${handled} command(s).`);

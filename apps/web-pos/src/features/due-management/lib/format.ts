@@ -1,14 +1,14 @@
 import type { StatusTone } from "@/components/common/StatusBadge";
+import { businessDay } from "@/lib/businessDay";
+export { formatBusinessDate } from "@/lib/businessDay";
 
 /**
  * Business + messaging helpers for due management. Display formatting
  * (money, dates) lives in the canonical `@/lib/format` module.
  */
 
-export function todayInputValue(): string {
-  const now = new Date();
-  const offset = now.getTimezoneOffset() * 60_000;
-  return new Date(now.getTime() - offset).toISOString().slice(0, 10);
+export function todayInputValue(timezone?: string): string {
+  return businessDay(new Date(), timezone);
 }
 
 export type PaymentStatusValue = "unpaid" | "partial" | "paid" | "credit";

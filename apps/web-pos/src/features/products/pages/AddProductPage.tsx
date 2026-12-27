@@ -3,6 +3,9 @@ import { useFieldArray, useForm } from "react-hook-form";
 import { ArrowLeft, PackagePlus } from "lucide-react";
 import { Link, useBlocker, useLocation, useNavigate, useParams } from "react-router";
 import { zodResolver } from "@hookform/resolvers/zod";
+import { isAxiosError } from "axios";
+import { useSessionStore } from "@/auth/sessionStore";
+import { useProductAccess } from "../hooks/useProductAccess";
 import { Button } from "@/components/ui/button.js";
 import {
   Card,
@@ -48,6 +51,8 @@ import { linkDemandProductApi } from "@/features/demand-tracker/public/products.
 const ProductStockForm = () => {
   const { id: productId } = useParams();
   const isEditing = productId !== undefined;
+  const access = useProductAccess();
+  const businessName = useSessionStore(s => s.businessName);
   const navigate = useNavigate();
   const location = useLocation();
   // Demand Tracker (Phase 3): "Add to catalog" from a demand lands here
@@ -202,6 +207,7 @@ const ProductStockForm = () => {
   }, [isDirty, isSubmitting]);
 
   async function onSubmit(data: ProductTypeOutput) {
+    if (access.readOnly) return;
     if (form.getValues("mediaPending")) {setSubmitError("Finish or cancel image uploads before saving.");return;}
     if (saveInFlight.current) return;
     saveInFlight.current = true;
@@ -238,7 +244,12 @@ const ProductStockForm = () => {
       form.reset(defaultValues);
 
     } catch (error: unknown) {
-      setSubmitError(getErrorMessage(error));
+      if (isAxiosError(error) && ["TRIAL_EXPIRED", "SUBSCRIPTION_REQUIRED"].includes(error.response?.data?.code)) {
+        access.refresh();
+        toast.add({ type: "error", description: getErrorMessage(error) });
+      } else {
+        setSubmitError(getErrorMessage(error));
+      }
     } finally {
       saveInFlight.current = false;
     }
@@ -346,6 +357,25 @@ const ProductStockForm = () => {
           )}
         </header>
 
+        {(access.readOnly || access.failed) && (
+          <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+            <p className="min-w-0 flex-1 basis-64">
+              {access.readOnly
+                ? <>An active trial or subscription is required to save products. Select <strong>{businessName || "this business"}</strong> in your account to review the plan. Your edits will stay here.</>
+                : "Could not verify your subscription. Check your connection and retry."}
+            </p>
+            {access.readOnly && (
+              <a className="font-medium underline" target="_blank" rel="noreferrer"
+                href={`${import.meta.env.VITE_WEBSITE_URL || "http://localhost:3001"}/account/subscription`}>
+                Review subscription
+              </a>
+            )}
+            <Button type="button" variant="outline" size="sm" disabled={access.checking} onClick={access.refresh}>
+              {access.checking ? "Checking…" : "Check access again"}
+            </Button>
+          </div>
+        )}
+
         <form
           onSubmit={form.handleSubmit(onSubmit, focusFirstInvalidField)}
           noValidate
@@ -395,6 +425,7 @@ const ProductStockForm = () => {
               <SaveAndUpdateActionsCard
                 form={form}
                 isEditing={isEditing}
+                readOnly={access.readOnly}
                 onCancel={() => navigate("/product")}
               />
             </aside>

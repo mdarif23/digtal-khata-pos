@@ -16,6 +16,8 @@
   "storeCredit": "স্টোর ক্রেডিট",
   "creditAvailable": "উপলব্ধ ক্রেডিট",
   "couponPlaceholder": "কুপন কোড (ঐচ্ছিক)",
+  "couponAndCharges": "কুপন ও চার্জ",
+  "linePricing": "{{name}} এর ছাড় ও মূল্য",
   "enterChargeLabel": "চার্জের শিরোনাম লিখুন।",
   "enterValidAmount": "সঠিক অঙ্ক লিখুন।",
   "maxCharges": "এক বিক্রিতে সর্বোচ্চ 20টি চার্জ যোগ করা যায়।",

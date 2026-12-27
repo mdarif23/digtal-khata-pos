@@ -18,12 +18,13 @@ function escapeHtml(value: string | null | undefined): string {
     .replace(/'/g, "&#39;");
 }
 
-function formatDate(value: string | null | undefined): string {
+function formatDate(value: string | null | undefined, timeZone?: string): string {
   if (!value) return "—";
   const date = new Date(value);
   return Number.isNaN(date.getTime())
     ? "—"
     : date.toLocaleDateString(undefined, {
+        timeZone,
         year: "numeric",
         month: "long",
         day: "numeric",
@@ -41,9 +42,9 @@ function row(label: string, value: string): string {
 export function buildCertificateHtml(data: WarrantyCertificateData): string {
   const { warranty, branding } = data;
   const w = warranty.warranty;
-  const variant = w.variantOptionLabel
-    ? `${w.productName} (${w.variantOptionLabel})`
-    : w.productName;
+  const variant = warranty.variantOptionLabel
+    ? `${warranty.productName} (${warranty.variantOptionLabel})`
+    : warranty.productName;
 
   return `<!DOCTYPE html>
 <html>
@@ -75,7 +76,7 @@ export function buildCertificateHtml(data: WarrantyCertificateData): string {
     table { width: 100%; border-collapse: collapse; margin-bottom: 20px; }
     th, td { padding: 7px 10px; font-size: 13px; text-align: left; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
     th { width: 38%; color: #475569; font-weight: 600; }
-    .terms { border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 16px; font-size: 12px; color: #475569; margin-bottom: 20px; white-space: pre-wrap; }
+    .terms { border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 16px; font-size: 12px; color: #475569; margin-bottom: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
     .terms-title { font-weight: 700; color: #0f172a; margin-bottom: 6px; text-transform: uppercase; font-size: 11px; letter-spacing: 2px; }
     .footer { display: flex; justify-content: space-between; align-items: flex-end; margin-top: 32px; font-size: 11px; color: #64748b; }
     .signature { border-top: 1px solid #94a3b8; padding-top: 6px; width: 180px; text-align: center; }
@@ -103,26 +104,25 @@ export function buildCertificateHtml(data: WarrantyCertificateData): string {
     <p class="number">Certificate No. <strong>${escapeHtml(w.warrantyNumber)}</strong></p>
 
     <table>
-      ${row("Customer", `${w.customerName ?? "—"}${w.customerPhone ? ` (${w.customerPhone})` : ""}`)}
+      ${row("Customer", `${warranty.customerName ?? "—"}${warranty.customerPhone ? ` (${warranty.customerPhone})` : ""}`)}
       ${row("Invoice", warranty.invoiceNumber ?? "—")}
       ${row("Product", variant)}
       ${row("Serial number", w.serialNumber ?? "—")}
       ${row("Coverage", `${durationLabel(w.duration, w.durationUnit)} — ${w.warrantyType}`)}
       ${row("Provider", w.provider ?? "Shop warranty")}
-      ${row("Start date", formatDate(w.startDate))}
-      ${row("Expiry date", formatDate(w.expiryDate))}
+      ${row("Start date", formatDate(w.startDate, warranty.timezone))}
+      ${row("Expiry date", formatDate(w.expiryDate, warranty.timezone))}
       ${row("Covered quantity", `${w.quantity}${w.returnedQuantity ? ` (returned: ${w.returnedQuantity})` : ""}`)}
-      ${row("Issued by", w.locationName ?? "—")}
-      ${row("Issued on", formatDate(w.createdAt))}
+      ${row("Issued by", warranty.locationName ?? "—")}
+      ${row("Issued on", formatDate(w.createdAt, warranty.timezone))}
     </table>
 
-    ${warranty.warranty.voidReason ? `<div class="terms"><div class="terms-title">Voided</div>${escapeHtml(warranty.warranty.voidReason)}</div>` : ""}
+    ${w.terms?.trim() ? `<div class="terms"><div class="terms-title">Warranty terms</div>${escapeHtml(w.terms)}</div>` : ""}
+    ${w.voidReason ? `<div class="terms"><div class="terms-title">Voided</div>${escapeHtml(w.voidReason)}</div>` : ""}
 
     <div class="footer">
       <div>
-        This certificate covers the product against manufacturing defects for
-        the stated coverage period from the start date. Present this
-        certificate and the original invoice for any service claim.
+        Present this certificate and the original invoice for any service claim.
       </div>
       <div class="signature">Authorised signature</div>
     </div>

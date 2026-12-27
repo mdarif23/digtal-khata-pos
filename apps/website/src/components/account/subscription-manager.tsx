@@ -5,7 +5,7 @@ import { scheduleLoad } from "@/lib/schedule-load";
 
 import Link from "next/link";
 import { catalog, matchesIntent, planDescription } from "@/lib/catalog";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { useActiveBusiness } from "@/hooks/useActiveBusiness";
@@ -73,15 +73,18 @@ export function SubscriptionManager() {
     null,
   );
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const requestId = useRef(0);
 
   const reload = useCallback(async () => {
     if (!businessId) return;
+    const id = ++requestId.current;
     const [subRes, plansRes, openRes, bills] = await Promise.all([
       fetchSubscription(businessId),
       fetchPublicPlans(),
       fetchOpenSubscription(businessId),
       fetchInvoices(businessId),
     ]);
+    if (id !== requestId.current) return;
     if (subRes.ok && subRes.data) setPayload(subRes.data);
     fail(!subRes.ok || !subRes.data || !openRes.ok || !bills.ok || !plansRes.ok);
     setPending(bills.data?.find(bill => bill.status === "pending") ?? null);
@@ -100,9 +103,11 @@ export function SubscriptionManager() {
     setOpenSub(openRes.ok ? (openRes.data ?? null) : null);
   }, [businessId]);
 
+  // A grant or renewal in another tab changes these fields on focus.
+  // Ordinary membership refreshes must preserve the selected plan interval.
   useEffect(() => {
     return scheduleLoad(() => reload());
-  }, [reload]);
+  }, [reload, business?.subscription.status, business?.subscription.accessMode, business?.subscription.currentPeriodEnd]);
 
   const currentPlanId = payload?.plan?.id ?? null;
   const scheduledPlanId = openSub?.pendingPlanId ?? null;
@@ -115,6 +120,7 @@ export function SubscriptionManager() {
       const result = await action();
       if (!result) return;
       setMessage({ text: result.message, ok: result.ok });
+      if (result.ok) window.dispatchEvent(new Event("ezpos:subscription-changed"));
       if (result.ok) await reload();
     } finally {
       setBusy(false);

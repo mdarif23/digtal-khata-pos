@@ -262,13 +262,14 @@ export function TerminalCard(props: {
               <tbody>
                 {(commands.data ?? []).map((command) => (
                   <tr key={command.id} className="border-t border-slate-100">
-                    <td className="px-3 py-2">#{command.id} drawer_open</td>
+                    <td className="px-3 py-2">#{command.id} {command.type}</td>
                     <td
                       className={`px-3 py-2 font-medium ${
                         COMMAND_STATUS_STYLES[command.status] ?? ""
                       }`}
                     >
-                      {command.status==="completed"?"Signal sent · opening unverified":command.status}
+                      {command.status !== "completed" ? command.status :
+                        command.type === "drawer_open" ? "Signal sent · opening unverified" : "Queued · check printout"}
                     </td>
                     <td className="px-3 py-2 text-right">
                       {command.saleId ?? "—"}

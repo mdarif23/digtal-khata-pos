@@ -4,7 +4,7 @@
  * SaaS-admin API client. Every call requires a platform-admin token; the
  * backend re-verifies the role on every request.
  */
-import { API_BASE, getAccessToken, SERVER_UNREACHABLE_MESSAGE } from "@/lib/api/auth";
+import { API_BASE, getAccessToken, sendPortalRequest, SERVER_UNREACHABLE_MESSAGE } from "@/lib/api/auth";
 
 export interface ApiResult<T> {
   ok: boolean;
@@ -23,11 +23,26 @@ async function request<T>(
   if (token) headers.set("Authorization", `Bearer ${token}`);
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}${path}`, { ...init, headers });
+    res = await sendPortalRequest(
+      () => fetch(`${API_BASE}${path}`, { ...init, headers, signal: init.signal ?? AbortSignal.timeout(15_000) }),
+      init.method, headers, token,
+    );
   } catch {
     return { ok: false, status: 0, message: SERVER_UNREACHABLE_MESSAGE };
   }
   const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  // A proxy timeout can leave a 200 status with an incomplete response.
+  // A trial grant or extension must be confirmed before reporting success.
+  const changesSubscription = init.method === "POST" && (path.endsWith("/grant-trial") || path.includes("/subscriptions/"));
+  if (res.ok && ((!body && res.status !== 204) || (changesSubscription && body?.success !== true))) {
+    return {
+      ok: false,
+      status: res.status,
+      message: typeof body?.message === "string"
+        ? body.message
+        : "Could not confirm the result. Refresh before trying again.",
+    };
+  }
   // Unwrap `{ success, message?, data }` envelopes; field-style and raw-array
   // payloads pass through unchanged.
   let data: unknown = body;
@@ -39,9 +54,9 @@ async function request<T>(
         ? SERVER_UNREACHABLE_MESSAGE
         : ((body.message as string | undefined) ??
           (res.ok ? "Done." : "Something went wrong. Please try again."));
-  } else if (res.status === 409 && body?.success === false &&
+  } else if (res.status >= 400 && res.status < 500 && body?.success === false &&
       typeof body.message === "string" && body.message.trim()) {
-    // Safe conflict envelopes omit data. Preserve the gateway decision reason.
+    // Validation, missing-plan and conflict responses may omit data.
     message = body.message;
   } else {
     message =
@@ -50,6 +65,10 @@ async function request<T>(
         : res.ok
           ? "Done."
           : "Something went wrong. Please try again.";
+  }
+  if (!res.ok || body?.success === false) return { ok: false, status: res.status, message };
+  if (changesSubscription) {
+    window.dispatchEvent(new Event("ezpos:subscription-changed"));
   }
   return {
     ok: res.ok,
@@ -101,6 +120,7 @@ export interface AdminBusiness {
 
 export interface AdminSubscription {
   id: number;
+  superseded?: boolean;
   businessId: number;
   businessName: string;
   status: string;

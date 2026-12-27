@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { trackEventStream, writeEvent } from "../../services/eventStreams.js";
 import type { Request, Response } from "express";
 
 /**
@@ -99,14 +100,7 @@ export function openStream(req: Request, res: Response): void {
   };
   clients.add(client);
 
-  const heartbeat = setInterval(() => {
-    res.write(": heartbeat\n\n");
-  }, 25_000);
-
-  res.on("close", () => {
-    clearInterval(heartbeat);
-    clients.delete(client);
-  });
+  trackEventStream(res, () => clients.delete(client));
 }
 
 export type RealtimeEvent =
@@ -152,11 +146,7 @@ export function publishRealtime(
     if (client.businessId !== businessId) continue;
     if (recipientUserId !== undefined && client.userId !== recipientUserId) continue;
     if (locationId !== null && client.locationId !== locationId) continue;
-    try {
-      client.res.write(payload);
-    } catch {
-      // Broken pipe — the close handler removes the client.
-    }
+    if (!writeEvent(client.res, payload)) clients.delete(client);
   }
 }
 

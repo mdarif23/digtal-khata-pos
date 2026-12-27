@@ -13,10 +13,13 @@ type RegisterAccess = {
   readonly terminal?: number;
   readonly advanced: boolean;
   readonly baskets: boolean;
+  readonly autoDrawer: boolean;
 };
 
 export function checkoutRoute(db: Journal, register: RegisterAccess, path: string, post: boolean) {
   const scope = register.scope;
+  if (post && path === "/hardware/commands" && !register.autoDrawer)
+    return denied("Automatic drawer opening is disabled.", 403);
   const history = journals(db, scope);
   const basket = post && path === "/auth/device/baskets";
   if (basket && (!register.baskets || history.operations.read().pending || db.summary().pending))

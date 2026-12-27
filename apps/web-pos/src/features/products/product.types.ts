@@ -110,7 +110,7 @@ export interface InputFieldProps {
   type: "text" | "number" | "textArea";
   form: UseFormReturn<ProductTypeInput>;
   disabled?: boolean;
-  numberFormat?: "currency" | "quantity";
+  numberFormat?: "currency" | "quantity" | "weight";
 }
 export interface ExpiryDatePickerProps {
   form: UseFormReturn<ProductTypeInput>;

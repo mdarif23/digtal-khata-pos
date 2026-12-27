@@ -2,6 +2,7 @@ import { CashReceipts } from "./receipts/CashReceipts";
 import type { BasketMenu } from "@ezpos/pos-core";
 import { ShiftCount } from "./ShiftCount";
 import { PendingSummary } from "./RegisterRecovery";
+import { UpdateNotice } from "./UpdateNotice";
 import { ActivityIndicator, Alert, ScrollView, Text, View } from "react-native";
 import { CameraView } from "expo-camera";
 import { basketQuantity, hasTracking } from "../platform/cash";
@@ -14,6 +15,7 @@ import { PhoneScanner } from "./PhoneScanner";
 import { OverviewPanel } from "./Overview";
 import { RegisterDesk } from "./RegisterDesk";
 import { Catalog } from "./register/Catalog";
+import { KeyboardScanner } from "./register/KeyboardScanner";
 import { Cart } from "./register/Cart";
 import { CustomerPages } from "./register/CustomerPages";
 import { CashReview } from "./register/CashReview";
@@ -74,7 +76,12 @@ export default function Register(props: RegisterProps) {
           {button(t("Cancel scan", "স্ক্যান বন্ধ"), stop, true)}
         </>
       ) : (
-        button(t("Scan barcode", "বারকোড স্ক্যান"), () => run(scan), true)
+        <>
+          {button(t("Scan barcode", "বারকোড স্ক্যান"), () => run(scan), true)}
+          <KeyboardScanner bn={bn} busy={busy} target={page === "tracking" ? "tracking" : "product"}
+            onRead={code => void run(() => onRead(code))}
+          />
+        </>
       );
   const back = button(t("Back", "ফিরুন"), () => go("sell"), true);
   const offerButton = state?.pricing && shift && !api.disconnected ? button(
@@ -118,6 +125,9 @@ export default function Register(props: RegisterProps) {
           {button(bn ? "EN" : "বাংলা", changeLanguage, true)}
         </View>
         {busy ? <ActivityIndicator color={teal} /> : null}
+        <UpdateNotice bn={bn} idle={!busy && !error && page==="start" && !draft && !rows.length &&
+          !outstanding && !closingBlocked && !scanning && draftStatus!=="failed"}
+          clear={()=>api.updateClear(state)} />
         {draftStatus==="failed" && <Text style={ui.error} accessibilityLiveRegion="assertive">{t(
           "Draft storage error. Previous edits may remain. Review receipts and storage before continuing.",
           "খসড়া সংরক্ষণে সমস্যা। আগের তথ্য থাকতে পারে। চালিয়ে যাওয়ার আগে রসিদ ও স্টোরেজ দেখুন।")}</Text>}
@@ -347,7 +357,8 @@ export default function Register(props: RegisterProps) {
         <CustomerPages model={model} button={button} />
         <CashReview model={model} button={button} />
         {(page === "receipts" || (page === "receipt" && receipt)) && (
-          <CashReceipts bn={bn} busy={busy} recent={recent} receipt={page === "receipt" ? receipt! : undefined}
+          <CashReceipts bn={bn} busy={busy} recent={recent} readRecent={api.recent} receipt={page === "receipt" ? receipt! : undefined}
+            bridge={!api.disconnected && state?.hardware?.receipt ? api.hardware.receipt : undefined}
             open={r => { setReceipt(r); go("receipt"); }} list={() => go("receipts")}
             back={page === "receipts" ? () => go(shift ? "sell" : "start") : () => run(load)}
             run={run}/>

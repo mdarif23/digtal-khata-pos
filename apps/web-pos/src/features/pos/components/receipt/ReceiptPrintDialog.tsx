@@ -1,4 +1,8 @@
 import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
+import "@/i18n/index.js";
+import { usesReceiptPrinter } from "@/features/hardware/public/printing";
+import { ReceiptPaperControl, useReceiptPaused } from "@/features/hardware/public/receipt-paper";
 import {
   Dialog,
   DialogContent,
@@ -31,8 +35,8 @@ interface ReceiptPrintDialogProps {
 
 /**
  * Preview & print dialog used from the sales history and the post-sale
- * success dialog. The preview is rendered by the SAME HTML renderer the
- * printer receives (shared with /settings/receipt), so they cannot drift.
+ * success dialog. The preview shows the browser template. Bridge receipts
+ * use a compact 80 mm raster, regardless of the browser preview width.
  */
 export function ReceiptPrintDialog({
   receipt,
@@ -40,6 +44,7 @@ export function ReceiptPrintDialog({
   onOpenChange,
 }: ReceiptPrintDialogProps) {
   const { printReceipt, printInvoice } = usePrintReceipt();
+  const { t } = useTranslation();
   const { hasPermission } = usePermissions();
   const canCustomize = hasPermission("receipt_settings.view");
   const [mode, setMode] = useState<PreviewMode>("80mm");
@@ -97,7 +102,9 @@ export function ReceiptPrintDialog({
     };
   }, [open, receipt, mode]);
 
+  const receiptsPaused = useReceiptPaused();
   if (!receipt) return null;
+  const bridge = open && mode !== "invoice" && !window.ezposDesktop && receipt.saleId > 0 && (receiptsPaused || usesReceiptPrinter());
 
   const handlePrint = () => {
     if (mode === "invoice") {
@@ -112,8 +119,8 @@ export function ReceiptPrintDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[95dvh] w-[95vw] max-w-2xl overflow-hidden flex flex-col p-0">
-        <DialogHeader className="p-4 border-b shrink-0 flex flex-row items-center justify-between space-y-0">
+      <DialogContent className="max-h-[95dvh] w-[95vw] sm:max-w-2xl overflow-y-auto flex flex-col gap-0 p-0">
+        <DialogHeader className="p-4 pr-14 border-b shrink-0 flex flex-row flex-wrap items-center justify-between space-y-0">
           <div>
             <DialogTitle className="text-lg font-bold">
               Document Preview & Print
@@ -142,8 +149,8 @@ export function ReceiptPrintDialog({
         </DialogHeader>
 
         {/* Document mode tabs */}
-        <div className="px-4 py-2 bg-muted/40 border-b flex items-center justify-between text-xs">
-          <div className="flex items-center gap-1.5">
+        <div className="px-4 py-2 bg-muted/40 border-b flex shrink-0 flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-muted-foreground font-medium">Document:</span>
             {(["58mm", "80mm", "invoice"] as PreviewMode[]).map((m) => (
               <Button
@@ -159,9 +166,9 @@ export function ReceiptPrintDialog({
             ))}
           </div>
 
-          <span className="text-muted-foreground hidden sm:inline">
+          {!bridge && <span className="text-muted-foreground hidden sm:inline">
             Same layout as your saved template
-          </span>
+          </span>}
         </div>
 
         {/* Hardware settings (USB printer mode) */}
@@ -170,12 +177,12 @@ export function ReceiptPrintDialog({
         </div>
 
         {/* Scrollable Preview Area */}
-        <div className="flex-1 overflow-y-auto p-4 bg-zinc-100 flex justify-center">
+        <div className="min-h-48 flex-auto overflow-auto p-4 bg-zinc-100 flex">
           {previewHtml ? (
             <iframe
               title="Receipt preview"
               srcDoc={previewHtml}
-              className="rounded-sm border border-zinc-300 bg-white shadow-lg"
+              className="mx-auto shrink-0 rounded-sm border border-zinc-300 bg-white shadow-lg"
               style={{ width: paperWidthCss, minHeight: "320px", height: "60vh" }}
               sandbox="allow-same-origin"
             />
@@ -188,12 +195,14 @@ export function ReceiptPrintDialog({
         </div>
 
         <DialogFooter className="p-3 border-t bg-background shrink-0 flex sm:justify-between items-center gap-2">
-          <div className="text-xs text-muted-foreground hidden sm:block">
-            {rendering
+          <div className={bridge ? "text-sm" : "text-xs text-muted-foreground hidden sm:block"}>
+            {bridge && receiptsPaused ? <ReceiptPaperControl /> : bridge ? t("saleSuccess:receiptBridgeRoute", {
+              defaultValue: "The Windows bridge uses 80 mm paper. Check the queue and printout before making a copy.",
+            }) : rendering
               ? "Rendering…"
               : "Prints via the browser dialog to your configured printer"}
           </div>
-          <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
             <Button
               type="button"
               variant="outline"
@@ -207,6 +216,7 @@ export function ReceiptPrintDialog({
               size="sm"
               className="gap-1.5"
               onClick={handlePrint}
+              disabled={bridge && receiptsPaused}
             >
               <Printer className="size-4" />
               {mode === "invoice" ? "Print Invoice" : "Print Receipt"}

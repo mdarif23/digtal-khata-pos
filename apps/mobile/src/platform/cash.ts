@@ -108,6 +108,7 @@ export type Shift = {
   difference: number | null;
 };
 export type Status = {
+  hardware?: { drawer: boolean; receipt: boolean; label: boolean };
   denominationCounts?: boolean;
   denominationValues?: number[];
   blockers?: {offline: number; payments: number};
@@ -141,25 +142,55 @@ export type Pending = Fees & {
 
 export function receiptText(r: Receipt, bn: boolean) {
   const fmt = (x: number) => Number(x).toFixed(2);
+  const line = (value: string | null | undefined) =>
+    (value ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g, " ");
   return [
-    r.business,
-    r.invoice,
+    line(r.business) || "ezPos",
+    line(r.invoice),
     new Date(r.date).toLocaleString(),
     ...r.items.map((i) =>
-      [i.name, i.variant, i.quantity, i.unit, "·", fmt(i.total)]
+      [line(i.name), line(i.variant), line(String(i.quantity)), line(i.unit), "·", fmt(i.total)]
         .filter(Boolean)
         .join(" "),
     ),
     (bn ? "ছাড়" : "Discount") + "  " + fmt(r.discount),
     (bn ? "ভ্যাট" : "VAT") + "  " + fmt(r.vat),
-    ...(r.charges ?? []).map(c=>c.label+"  "+fmt(c.amount)),
+    ...(r.charges ?? []).map(c=>line(c.label)+"  "+fmt(c.amount)),
     ...(r.deliveryFee == null ? [] : [(bn ? "ডেলিভারি" : "Delivery")+"  "+fmt(r.deliveryFee)]),
-    (bn ? "মোট" : "Total") + "  " + r.currency + " " + fmt(r.total),
+    (bn ? "মোট" : "Total") + "  " + (r.currency ? line(r.currency) + " " : "") + fmt(r.total),
     (bn ? "নগদ" : "Cash") + "  " + fmt(r.cash),
     (bn ? "ফেরত" : "Change") + "  " + fmt(r.change),
     bn ? "ধন্যবাদ" : "Thank you",
   ].join("\n");
 }
+
+// Only confirmed receipts from the current register journal can be copied.
+// An Android print dialog gives no proof of output. Never resubmit on failure.
+export async function printCashCopy(
+  shown: Receipt, recent: () => Receipt[], bn: boolean,
+  openDialog: (options: { html: string }) => Promise<void>,
+) {
+  const saved = recent().find(r => r.key === shown.key);
+  if (saved && (!saved.currency || !saved.items?.length || !saved.invoice)) {
+    throw Error(bn ? "রসিদ অসম্পূর্ণ। মূল চালান যাচাই করুন।" : "Incomplete receipt. Check the original invoice.");
+  }
+  if (!saved?.key || saved.invoice !== shown.invoice || receiptText(saved, bn) !== receiptText(shown, bn)) {
+    throw Error(bn ? "সাম্প্রতিক রসিদ থেকে আবার খুলুন।" : "Reopen the saved receipt from recent cash receipts.");
+  }
+  const body = receiptText(saved, bn).replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
+  const html = `<!doctype html><html lang="${bn ? "bn" : "en"}"><head><meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+    <style>@page{margin:0}body{box-sizing:border-box;width:100%;max-width:80mm;margin:0;padding:3mm 4mm;
+      font:13px/1.45 sans-serif;color:#000;overflow-wrap:anywhere}main{white-space:pre-wrap}</style>
+    </head><body><strong>${bn ? "নগদ রসিদের কপি" : "CASH RECEIPT COPY"}</strong><main>${body}</main></body></html>`;
+  try {
+    await openDialog({ html });
+  } catch {
+    throw Error(bn ? "প্রিন্ট নিশ্চিত হয়নি। আবার প্রিন্টের আগে কাগজ ও কিউ দেখুন।" :
+      "Printing unconfirmed. Check the paper and print queue before requesting another copy.");
+  }
+}
+
 export function basketQuantity(input: string, weighted=false) {
   const digits = input.replace(/[০-৯]/g, (c) => String(c.charCodeAt(0) - 0x09e6));
   if(weighted) return /^\d{1,5}(\.\d{1,3})?$/.test(digits) && Number(digits)>0 && Number(digits)<=99999 ? Number(digits) : null;

@@ -1,6 +1,7 @@
 import { supplierLedgerFacts } from "../dueManagement/supplierLedgerFacts.js";
 import { reportLocationFilter, type ReportLocationScope } from "../../utils/reportLocationScope.js";
 import { sql } from "drizzle-orm";
+import { merchandiseEvents, merchandiseRevenueSql, netRefundSql } from "../../utils/salesReportingAmounts.js";
 import { roundMoney } from "../../utils/roundMoney.js";
 import { variantOptionsJoinSql, variantNameSql } from "../../utils/variantDisplay.js";
 import { businessLocalDate, businessLocalToUtcWall } from "../../utils/money.js";
@@ -109,7 +110,7 @@ export async function getSalesSummaryReport(businessId: number, params: DateRang
   // 00:00–06:00 Dhaka sale into the previous day, so the rows disagreed
   // with the dashboard (which buckets with AT TIME ZONE).
   const tz = await getBusinessTimezone(db, businessId);
-  const { startDateOnly, endDateOnly } = await getDateBounds(businessId, params, tz);
+  const { startDateOnly, endDateOnly, start: startWall, end: endWall } = await getDateBounds(businessId, params, tz);
   const start = sql`(${startDateOnly}::date::timestamp AT TIME ZONE ${tz})`;
   const end = sql`((${endDateOnly}::date + 1)::timestamp AT TIME ZONE ${tz})`;
 
@@ -117,8 +118,9 @@ export async function getSalesSummaryReport(businessId: number, params: DateRang
   // detail rows or the refund contains a header-only adjustment.
   const refundEvents = sql`
     SELECT DATE(sr.created_at AT TIME ZONE ${tz})::text AS bucket_date,
-      sr.refund_total AS refund_money, COALESCE(cost.restocked_cost, 0) AS restocked_cost
-    FROM sale_refunds sr
+      sr.refund_total AS refund_money,
+      ${netRefundSql(sql`sr.refund_total`, sql`s.vat`, sql`s.final_total`)} AS net_refund, COALESCE(cost.restocked_cost, 0) AS restocked_cost
+    FROM sale_refunds sr LEFT JOIN sales s ON s.id = sr.sale_id AND s.business_id = sr.business_id
     LEFT JOIN LATERAL (
       SELECT SUM(si.cost_at_sale * sri.quantity) AS restocked_cost
       FROM sale_refund_items sri
@@ -139,7 +141,7 @@ export async function getSalesSummaryReport(businessId: number, params: DateRang
     WITH items_cost AS (
       SELECT
         si.sale_id,
-        SUM((si.selling_price - si.cost_at_sale) * si.quantity) AS profit
+        SUM(si.cost_at_sale * si.quantity::numeric) AS cost
       FROM sale_items si
       INNER JOIN sales s ON s.id = si.sale_id
       WHERE s.status IN ('completed', 'refunded')
@@ -154,7 +156,7 @@ export async function getSalesSummaryReport(businessId: number, params: DateRang
         DATE(s.created_at AT TIME ZONE ${tz})::text AS bucket_date,
         s.final_total,
         s.discount,
-        COALESCE(ic.profit, 0) AS item_profit
+        (${merchandiseRevenueSql} - COALESCE(ic.cost, 0)) AS item_profit
       FROM sales s
       LEFT JOIN items_cost ic ON ic.sale_id = s.id
       WHERE s.status IN ('completed', 'refunded')
@@ -165,7 +167,7 @@ export async function getSalesSummaryReport(businessId: number, params: DateRang
     refund_stream AS (
       SELECT
         bucket_date,
-        SUM(refund_money) AS refund_money,
+        SUM(refund_money) AS refund_money, SUM(net_refund) AS net_refund,
         SUM(restocked_cost) AS restocked_cost
       FROM (${refundEvents}) refunds
       GROUP BY 1
@@ -187,7 +189,7 @@ export async function getSalesSummaryReport(businessId: number, params: DateRang
       COALESCE(d.total_discount, 0)::numeric AS total_discount,
       COALESCE(r.refund_money, 0)::numeric AS total_refunds,
       (COALESCE(d.gross_sales, 0) - COALESCE(r.refund_money, 0))::numeric AS net_sales,
-      (COALESCE(d.item_profit, 0) - COALESCE(r.refund_money, 0) + COALESCE(r.restocked_cost, 0))::numeric AS gross_profit
+      (COALESCE(d.item_profit, 0) - COALESCE(r.net_refund, 0) + COALESCE(r.restocked_cost, 0))::numeric AS gross_profit
     FROM sales_by_day d
     FULL OUTER JOIN refund_stream r ON r.bucket_date = d.bucket_date
     ORDER BY 1 ASC
@@ -197,7 +199,7 @@ export async function getSalesSummaryReport(businessId: number, params: DateRang
     WITH items_cost AS (
       SELECT
         si.sale_id,
-        SUM((si.selling_price - si.cost_at_sale) * si.quantity) AS profit
+        SUM(si.cost_at_sale * si.quantity::numeric) AS cost
       FROM sale_items si
       INNER JOIN sales s ON s.id = si.sale_id
       WHERE s.status IN ('completed', 'refunded')
@@ -208,7 +210,7 @@ export async function getSalesSummaryReport(businessId: number, params: DateRang
     ),
     refund_impact AS (
       SELECT
-        COALESCE(SUM(refund_money), 0) AS refund_money,
+        COALESCE(SUM(refund_money), 0) AS refund_money, COALESCE(SUM(net_refund), 0) AS net_refund,
         COALESCE(SUM(restocked_cost), 0) AS restocked_cost
       FROM (${refundEvents}) refunds
     ),
@@ -217,7 +219,7 @@ export async function getSalesSummaryReport(businessId: number, params: DateRang
         COUNT(s.id)::int AS total_invoices,
         COALESCE(SUM(s.final_total), 0)::numeric AS total_gross_sales,
         COALESCE(SUM(s.discount), 0)::numeric AS total_discount,
-        COALESCE(SUM(COALESCE(ic.profit, 0)), 0)::numeric AS total_item_profit
+        COALESCE(SUM((${merchandiseRevenueSql} - COALESCE(ic.cost, 0))), 0)::numeric AS total_item_profit
       FROM sales s
       LEFT JOIN items_cost ic ON ic.sale_id = s.id
       WHERE s.status IN ('completed', 'refunded')
@@ -231,11 +233,11 @@ export async function getSalesSummaryReport(businessId: number, params: DateRang
       st.total_discount,
       COALESCE(ri.refund_money, 0)::numeric AS total_refunds,
       (st.total_gross_sales - COALESCE(ri.refund_money, 0))::numeric AS total_net_sales,
-      (st.total_item_profit - COALESCE(ri.refund_money, 0) + COALESCE(ri.restocked_cost, 0))::numeric AS total_gross_profit,
+      (st.total_item_profit - COALESCE(ri.net_refund, 0) + COALESCE(ri.restocked_cost, 0))::numeric AS total_gross_profit,
       CASE
         WHEN COALESCE(st.total_gross_sales, 0) > 0
         THEN ROUND(
-          ((st.total_item_profit - COALESCE(ri.refund_money, 0) + COALESCE(ri.restocked_cost, 0))
+          ((st.total_item_profit - COALESCE(ri.net_refund, 0) + COALESCE(ri.restocked_cost, 0))
             / st.total_gross_sales * 100)::numeric, 2)
         ELSE 0
       END AS overall_profit_margin
@@ -246,7 +248,7 @@ export async function getSalesSummaryReport(businessId: number, params: DateRang
   return {
     rows: dailyResult.rows,
     totals: totalsResult.rows[0] || {},
-    periodBounds: { start, end },
+    periodBounds: { start: startWall, end: endWall },
   };
 }
 
@@ -328,7 +330,11 @@ export async function getSalesByInvoiceReport(businessId: number, params: DateRa
 }
 
 export async function getProductSalesReport(businessId: number, params: DateRangeQuery, locationId?: ReportLocationScope) {
-  const { start, end } = await getDateBounds(businessId, params);
+  const tz = await getBusinessTimezone(db, businessId);
+  const { startDateOnly, endDateOnly } = await getDateBounds(businessId, params, tz);
+  const start = sql`(${startDateOnly}::date::timestamp AT TIME ZONE ${tz})`;
+  const end = sql`((${endDateOnly}::date + 1)::timestamp AT TIME ZONE ${tz})`;
+  const events = merchandiseEvents(businessId, locationId, start, end);
   const page = params.page || 1;
   const limit = params.limit || 50;
   const offset = (page - 1) * limit;
@@ -337,16 +343,13 @@ export async function getProductSalesReport(businessId: number, params: DateRang
 
   const countQuery = await db.execute(sql`
     SELECT COUNT(DISTINCT pv.id)::int AS total
-    FROM sale_items si
-    INNER JOIN sales s ON s.id = si.sale_id
-    INNER JOIN product_variants pv ON pv.id = si.variant_id
+    FROM (${events}) e
+    INNER JOIN sale_items si ON si.id = e.sale_item_id
+    INNER JOIN product_variants pv ON pv.id = e.variant_id
     INNER JOIN products p ON p.id = pv.product_id
     LEFT JOIN categories cat ON cat.id = p.category_id
     LEFT JOIN brands b ON b.id = p.brand_id
-    WHERE s.status IN ('completed', 'refunded')
-      AND s.business_id = ${businessId}${locationFilter("s", locationId)}
-      AND s.created_at >= ${start}::timestamp 
-      AND s.created_at <= ${end}::timestamp
+    WHERE TRUE
       ${params.categoryId ? sql`AND p.category_id = ${params.categoryId}` : sql``}
       ${params.brandId ? sql`AND p.brand_id = ${params.brandId}` : sql``}
       ${searchFilter ? sql`AND (p.name ILIKE ${searchFilter} OR pv.sku ILIKE ${searchFilter})` : sql``}
@@ -363,39 +366,28 @@ export async function getProductSalesReport(businessId: number, params: DateRang
       COALESCE(b.name, '-') AS "brandName",
       pv.sku,
       COALESCE(u.abbreviation, u.name) AS "unitLabel",
-      ROUND(SUM(si.quantity)::numeric, 3)::float8 AS "qtySold",
-      COALESCE(SUM(si.selling_price * si.quantity), 0)::numeric AS "grossSales",
-      COALESCE(SUM(si.discount * (si.quantity - COALESCE(rf.refunded_qty, 0))), 0)::numeric AS "totalDiscount",
-      COALESCE(SUM(si.line_total - COALESCE(rf.refunded_money, 0)), 0)::numeric AS "netSales",
-      COALESCE(SUM(si.cost_at_sale * (si.quantity - COALESCE(rf.refunded_qty, 0))), 0)::numeric AS "totalCost",
-      COALESCE(SUM((si.selling_price - si.cost_at_sale) * si.quantity), 0)
-        - COALESCE(SUM(rf.refunded_money - si.cost_at_sale * COALESCE(rf.refunded_qty, 0)), 0)::numeric AS "grossProfit",
-      CASE
-        WHEN COALESCE(SUM(si.line_total), 0) > 0
-        THEN ROUND((COALESCE(SUM((si.selling_price - si.cost_at_sale) * si.quantity), 0) / SUM(si.line_total) * 100)::numeric, 2)
-        ELSE 0
-      END AS "profitMargin"
-    FROM sale_items si
-    INNER JOIN sales s ON s.id = si.sale_id
-    INNER JOIN product_variants pv ON pv.id = si.variant_id
+      ROUND(SUM(CASE WHEN e.is_sale THEN si.quantity ELSE 0 END)::numeric, 3)::float8 AS "qtySold",
+      SUM(CASE WHEN e.is_sale THEN si.selling_price * si.quantity::numeric ELSE 0 END) AS "grossSales",
+      SUM(CASE WHEN e.is_sale THEN ROUND(si.selling_price * si.quantity::numeric, 2)
+        - e.revenue - COALESCE((
+          SELECT SUM((tax->>'amount')::numeric) FROM jsonb_array_elements(si.tax_detail) tax
+          WHERE tax->>'isInclusive' = 'true'
+        ), 0) ELSE 0 END) AS "totalDiscount",
+      SUM(e.revenue - e.refunded) AS "netSales",
+      SUM(e.cost - e.restocked) AS "totalCost",
+      SUM(e.revenue - e.cost - e.refunded + e.restocked) AS "grossProfit",
+      CASE WHEN SUM(e.revenue - e.refunded) > 0
+        THEN ROUND(SUM(e.revenue - e.cost - e.refunded + e.restocked) * 100 / SUM(e.revenue - e.refunded), 2)
+        ELSE 0 END AS "profitMargin"
+    FROM (${events}) e
+    INNER JOIN sale_items si ON si.id = e.sale_item_id
+    INNER JOIN product_variants pv ON pv.id = e.variant_id
     INNER JOIN products p ON p.id = pv.product_id
     LEFT JOIN units u ON u.id = p.unit_id
     LEFT JOIN categories cat ON cat.id = p.category_id
     LEFT JOIN brands b ON b.id = p.brand_id
     ${variantOptionsJoinSql("pv", "vol")}
-      LEFT JOIN (
-      SELECT sri.sale_item_id,
-             SUM(sri.quantity) AS refunded_qty,
-             SUM(sri.refund_total) AS refunded_money
-      FROM sale_refund_items sri
-      INNER JOIN sale_refunds sr ON sr.id = sri.refund_id
-      WHERE sr.business_id = ${businessId}
-      GROUP BY sri.sale_item_id
-    ) rf ON rf.sale_item_id = si.id
-    WHERE s.status IN ('completed', 'refunded')
-      AND s.business_id = ${businessId}${locationFilter("s", locationId)}
-      AND s.created_at >= ${start}::timestamp
-      AND s.created_at <= ${end}::timestamp
+    WHERE TRUE
       ${params.categoryId ? sql`AND p.category_id = ${params.categoryId}` : sql``}
       ${params.brandId ? sql`AND p.brand_id = ${params.brandId}` : sql``}
       ${searchFilter ? sql`AND (p.name ILIKE ${searchFilter} OR pv.sku ILIKE ${searchFilter})` : sql``}
@@ -460,8 +452,16 @@ export async function getCustomerSalesReport(businessId: number, params: DateRan
   };
 }
 
+// A later due collection belongs to its payment day, even if the invoice
+// was created in another reporting period. payment_date stores UTC wall time.
+function paymentWindow(startDay: string, endDay: string, timezone: string) {
+  return sql`sp.payment_date >= ((${startDay}::date::timestamp AT TIME ZONE ${timezone}) AT TIME ZONE 'UTC')
+    AND sp.payment_date < (((${endDay}::date + 1)::timestamp AT TIME ZONE ${timezone}) AT TIME ZONE 'UTC')`;
+}
+
 export async function getPaymentMethodReport(businessId: number, params: DateRangeQuery, locationId?: ReportLocationScope) {
-  const { start, end } = await getDateBounds(businessId, params);
+  const timezone = await getBusinessTimezone(db, businessId);
+  const { startDateOnly, endDateOnly } = await getDateBounds(businessId, params, timezone);
 
   // sale_payments carries no location: when a location scope is requested it
   // is applied through the payment's sale.
@@ -473,8 +473,7 @@ export async function getPaymentMethodReport(businessId: number, params: DateRan
     FROM sale_payments sp
     INNER JOIN sales s ON s.id = sp.sale_id AND s.business_id = sp.business_id
     WHERE sp.business_id = ${businessId}${locationFilter("s", locationId)}
-      AND sp.payment_date >= ${start}::timestamp
-      AND sp.payment_date <= ${end}::timestamp
+      AND ${paymentWindow(startDateOnly, endDateOnly, timezone)}
     GROUP BY sp.payment_method
     ORDER BY "totalAmount" DESC
   `);
@@ -528,136 +527,36 @@ export async function getSaleRefundsReport(businessId: number, params: DateRange
 // ----------------------------------------------------
 
 export async function getProfitReport(businessId: number, params: DateRangeQuery, locationId?: ReportLocationScope) {
-  const { start, end } = await getDateBounds(businessId, params);
-
-  // Refund accounting (POS-005): profit = item profit − refund money paid
-  // out + the cost of goods that came back to inventory (restocked refunds
-  // return an asset, so their COGS reverses; non-restocked refunds leave
-  // the cost consumed — that loss shows up as shrinkage, not profit).
-  const refundImpact = await db.execute(sql`
-    SELECT
-      COALESCE(SUM(sri.refund_total), 0)::numeric AS "refundMoney",
-      COALESCE(SUM(
-        CASE WHEN sr.status = 'restock'
-          THEN si.cost_at_sale * sri.quantity
-          ELSE 0
-        END
-      ), 0)::numeric AS "restockedCost",
-      COALESCE(cat.name, 'Uncategorized') AS "categoryName"
-    FROM sale_refunds sr
-    INNER JOIN sale_refund_items sri ON sri.refund_id = sr.id
-    INNER JOIN sale_items si ON si.id = sri.sale_item_id
-    INNER JOIN sales s ON s.id = sr.sale_id
-    INNER JOIN product_variants pv ON pv.id = si.variant_id
-    INNER JOIN products p ON p.id = pv.product_id
+  const tz = await getBusinessTimezone(db, businessId);
+  const { startDateOnly, endDateOnly } = await getDateBounds(businessId, params, tz);
+  const start = sql`(${startDateOnly}::date::timestamp AT TIME ZONE ${tz})`;
+  const end = sql`((${endDateOnly}::date + 1)::timestamp AT TIME ZONE ${tz})`;
+  const result = await db.execute(sql`
+    WITH events AS (${merchandiseEvents(businessId, locationId, start, end)})
+    SELECT GROUPING(cat.id) AS summary, COALESCE(cat.name, 'Uncategorized') AS category,
+      COALESCE(SUM(revenue), 0) AS revenue, COALESCE(SUM(cost), 0) AS cost,
+      COALESCE(SUM(refunded), 0) AS refunded, COALESCE(SUM(restocked), 0) AS restocked,
+      COALESCE(SUM(revenue - cost), 0) AS profit,
+      COALESCE(SUM(revenue - cost - refunded + restocked), 0) AS adjusted
+    FROM events e
+    LEFT JOIN product_variants pv ON pv.id = e.variant_id
+    LEFT JOIN products p ON p.id = pv.product_id
     LEFT JOIN categories cat ON cat.id = p.category_id
-    WHERE sr.business_id = ${businessId}
-      AND s.business_id = ${businessId}${locationFilter("s", locationId)}
-      -- I1-05: refunds attribute to the REFUND's own date (same convention
-      -- as the sales summary and the dashboard) — windowing on the ORIGINAL
-      -- sale's created_at made a refund of last month's sale appear in last
-      -- month's profit report while the other two reports showed it now.
-      AND sr.created_at >= ${start}::timestamp
-      AND sr.created_at <= ${end}::timestamp
-    GROUP BY cat.id, cat.name
+    GROUP BY GROUPING SETS ((cat.id, cat.name), ())
+    ORDER BY adjusted DESC
   `);
-
-  const categoryProfit = await db.execute(sql`
-    SELECT 
-      COALESCE(cat.name, 'Uncategorized') AS "categoryName",
-      COALESCE(SUM(si.line_total), 0)::numeric AS "netSales",
-      COALESCE(SUM(si.cost_at_sale * si.quantity), 0)::numeric AS "totalCost",
-      COALESCE(SUM((si.selling_price - si.cost_at_sale) * si.quantity), 0)::numeric AS "grossProfit",
-      CASE 
-        WHEN COALESCE(SUM(si.line_total), 0) > 0 
-        THEN ROUND((COALESCE(SUM((si.selling_price - si.cost_at_sale) * si.quantity), 0) / SUM(si.line_total) * 100)::numeric, 2)
-        ELSE 0 
-      END AS "profitMargin"
-    FROM sale_items si
-    INNER JOIN sales s ON s.id = si.sale_id
-    INNER JOIN product_variants pv ON pv.id = si.variant_id
-    INNER JOIN products p ON p.id = pv.product_id
-    LEFT JOIN categories cat ON cat.id = p.category_id
-    WHERE s.status IN ('completed', 'refunded')
-      AND s.business_id = ${businessId}${locationFilter("s", locationId)}
-      AND s.created_at >= ${start}::timestamp 
-      AND s.created_at <= ${end}::timestamp
-    GROUP BY cat.id, cat.name
-    ORDER BY "grossProfit" DESC
-  `);
-
-  // Apply the refund impact per category (revenue given back minus COGS
-  // that returned to stock).
-  const impactByCategory = new Map(
-    refundImpact.rows.map((row: Record<string, unknown>) => [
-      String(row.categoryName),
-      {
-        refundMoney: Number(row.refundMoney),
-        restockedCost: Number(row.restockedCost),
-      },
-    ]),
-  );
-  const categories = categoryProfit.rows.map((row: Record<string, unknown>) => {
-    const categoryName = String(row.categoryName);
-    const impact = impactByCategory.get(categoryName) ?? {
-      refundMoney: 0,
-      restockedCost: 0,
-    };
-    const grossProfit = Number(row.grossProfit) - impact.refundMoney + impact.restockedCost;
-    const netSales = Number(row.netSales);
-    return {
-      ...row,
-      grossProfit,
-      profitMargin:
-        netSales > 0 ? Math.round((grossProfit / netSales) * 100 * 100) / 100 : 0,
-    };
-  });
-
-  const totalRefundMoney = [...impactByCategory.values()].reduce(
-    (sum, impact) => sum + impact.refundMoney,
-    0,
-  );
-  const totalRestockedCost = [...impactByCategory.values()].reduce(
-    (sum, impact) => sum + impact.restockedCost,
-    0,
-  );
-
-  const totals = await db.execute(sql`
-    SELECT 
-      COALESCE(SUM(si.line_total), 0)::numeric AS "totalNetSales",
-      COALESCE(SUM(si.cost_at_sale * si.quantity), 0)::numeric AS "totalCost",
-      COALESCE(SUM((si.selling_price - si.cost_at_sale) * si.quantity), 0)::numeric AS "totalGrossProfit",
-      CASE 
-        WHEN COALESCE(SUM(si.line_total), 0) > 0 
-        THEN ROUND((COALESCE(SUM((si.selling_price - si.cost_at_sale) * si.quantity), 0) / SUM(si.line_total) * 100)::numeric, 2)
-        ELSE 0 
-      END AS "overallMargin"
-    FROM sale_items si
-    INNER JOIN sales s ON s.id = si.sale_id
-    WHERE s.status IN ('completed', 'refunded')
-      AND s.business_id = ${businessId}${locationFilter("s", locationId)}
-      AND s.created_at >= ${start}::timestamp 
-      AND s.created_at <= ${end}::timestamp
-  `);
-
-  const totalsRow = (totals.rows[0] || {}) as Record<string, unknown>;
-  const adjustedGrossProfit =
-    Number(totalsRow.totalGrossProfit ?? 0) - totalRefundMoney + totalRestockedCost;
-  const totalNetSales = Number(totalsRow.totalNetSales ?? 0);
-
+  const margin = (row: Record<string, unknown>) => Number(row.revenue) > 0
+    ? roundMoney(Number(row.adjusted) * 100 / Number(row.revenue)) : 0;
+  const totals = result.rows.find(row => Number(row.summary) === 1)!;
   return {
-    categories,
+    categories: result.rows.filter(row => Number(row.summary) === 0).map(row => ({
+      categoryName: row.category, netSales: row.revenue, totalCost: row.cost,
+      grossProfit: Number(row.adjusted), profitMargin: margin(row),
+    })),
     totals: {
-      ...totalsRow,
-      totalRefundMoney,
-      totalRestockedCost,
-      // Final gross profit after refund accounting — the number that must
-      // match the dashboard's net-profit definition (minus expenses there).
-      adjustedGrossProfit,
-      overallMargin:
-        totalNetSales > 0
-          ? Math.round((adjustedGrossProfit / totalNetSales) * 100 * 100) / 100
-          : 0,
+      totalNetSales: totals.revenue, totalCost: totals.cost, totalGrossProfit: totals.profit,
+      totalRefundMoney: Number(totals.refunded), totalRestockedCost: Number(totals.restocked),
+      adjustedGrossProfit: Number(totals.adjusted), overallMargin: margin(totals),
     },
   };
 }
@@ -1596,7 +1495,8 @@ export async function getRegisterCloseReport(
   params: DateRangeQuery,
   locationId?: ReportLocationScope,
 ) {
-  const { start, end, startDateOnly, endDateOnly } = await getDateBounds(businessId, params);
+  const timezone = await getBusinessTimezone(db, businessId);
+  const { start, end, startDateOnly, endDateOnly } = await getDateBounds(businessId, params, timezone);
 
   // Per-session Z-report rows: closed sessions in the window (plus open
   // ones for live context). Cash figures come from the session's own
@@ -1688,8 +1588,7 @@ export async function getRegisterCloseReport(
     INNER JOIN sales s ON s.id = sp.sale_id AND s.business_id = sp.business_id
     WHERE sp.payment_method = 'cash'
       AND sp.business_id = ${businessId}
-      AND s.created_at >= ${start}::timestamp
-      AND s.created_at <= ${end}::timestamp
+      AND ${paymentWindow(startDateOnly, endDateOnly, timezone)}
       ${locationFilter("s", locationId)}
   `);
 
@@ -1702,8 +1601,7 @@ export async function getRegisterCloseReport(
     INNER JOIN sales s ON s.id = sp.sale_id AND s.business_id = sp.business_id
     WHERE sp.payment_method != 'cash'
       AND sp.business_id = ${businessId}
-      AND s.created_at >= ${start}::timestamp
-      AND s.created_at <= ${end}::timestamp
+      AND ${paymentWindow(startDateOnly, endDateOnly, timezone)}
       ${locationFilter("s", locationId)}
     GROUP BY sp.payment_method
   `);

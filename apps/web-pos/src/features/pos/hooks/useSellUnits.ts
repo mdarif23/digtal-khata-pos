@@ -33,6 +33,7 @@ export async function getVariantSellUnitsApi(
 ): Promise<VariantSellUnits> {
   const { data } = await axios.get<{ data: VariantSellUnits }>(
     `/variant/${variantId}/sell-units`,
+    { timeout: 5000 },
   );
   return data.data;
 }
@@ -74,9 +75,11 @@ export function clearSellUnitsCache(): void {
  */
 export async function resolveDefaultSaleUnit(
   variantId: number,
+  offline = !navigator.onLine,
 ): Promise<SellUnitOption | null> {
   try {
     const locationId = useSessionStore.getState().activeLocationId;
+    if (offline && !sellUnitsCache.has(cacheKey(variantId, locationId))) return null;
     const data = await fetchSellUnits(variantId, locationId);
     return data.units.find((unit) => unit.isDefaultSale) ?? data.units[0] ?? null;
   } catch {

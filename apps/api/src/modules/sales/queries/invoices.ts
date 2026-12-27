@@ -8,6 +8,7 @@ import { saleItems } from "../../../db/schema/saleItems.js";
 import { saleRefundItems } from "../../../db/schema/saleRefundItems.js";
 import { saleRefunds } from "../../../db/schema/saleRefunds.js";
 import { sales } from "../../../db/schema/sales.js";
+import { serialNumbers } from "../../../db/schema/serialNumbers.js";
 import { units } from "../../../db/schema/units.js";
 import { variantOptions } from "../../../db/schema/variantOptions.js";
 import { variantValues } from "../../../db/schema/variantValues.js";
@@ -95,8 +96,6 @@ export async function readSalesData(
         id: products.id,
         variantId: productVariants.id,
         productName: products.name,
-        // Returned to the frontend so the partial-return UI can keep serial
-        // lines whole (a partial serial return requires a serial selection).
         trackingType: products.trackingType,
         sku: productVariants.sku,
         barcode: productVariants.barcode,
@@ -173,6 +172,24 @@ export async function readSalesData(
       returnsByItem.set(returned.saleItemId, current);
     }
 
+    // Only include units still sold on this exact line. A returned serial
+    // can be sold again and must never be offered on its old invoice.
+    const serialLines = rows.filter(row => row.trackingType === "serial").map(row => row.saleItemsId);
+    const serialsByLine = new Map<number, { id: number; serialNumber: string }[]>();
+    if (serialLines.length) {
+      const serials = await tx.select({
+        id: serialNumbers.id, serialNumber: serialNumbers.serialNumber, line: serialNumbers.saleItemId,
+      }).from(serialNumbers).where(and(
+        eq(serialNumbers.businessId, businessId), eq(serialNumbers.status, "sold"),
+        sql`${serialNumbers.saleItemId} = ANY(${sql.param(serialLines)}::int[])`,
+      )).orderBy(asc(serialNumbers.id));
+      for (const { line, ...serial } of serials) {
+        if (line === null) continue;
+        const units = serialsByLine.get(line) ?? [];
+        units.push(serial);
+        serialsByLine.set(line, units);
+      }
+    }
     const items = rows.map((row) => {
       const returned = returnsByItem.get(row.saleItemsId);
       return {
@@ -183,6 +200,7 @@ export async function readSalesData(
         returnReason: returned?.reasons.join(", ") ?? null,
         returnDisposition: returned?.dispositions.at(-1) ?? null,
         trackingType: row.trackingType,
+        ...(row.trackingType === "serial" && { returnableSerials: serialsByLine.get(row.saleItemsId) ?? [] }),
       };
     });
     return { items, hasMore };

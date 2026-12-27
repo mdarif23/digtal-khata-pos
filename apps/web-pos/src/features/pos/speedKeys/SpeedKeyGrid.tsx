@@ -21,12 +21,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { productCatalogActions, useProductsQuery } from "@/features/products/public/catalog.js";
+import { useProductsQuery } from "@/features/products/public/catalog.js";
 import type { ProductType } from "@/features/products/public/catalog-types.js";
 
 const EMPTY_PRODUCT_LIST: ProductType[] = [];
-import { useCartStore } from "@/features/pos/stores/useCartStore";
-import { resolveDefaultSaleUnit } from "@/features/pos/hooks/useSellUnits";
+import { addCatalogItem, registerOffline } from "../addCatalogItem.js";
 import {
   getSpeedKeysApi,
   saveSpeedKeysApi,
@@ -79,7 +78,6 @@ export function SpeedKeyGrid() {
       ),
     [products],
   );
-  const addToCart = useCartStore((state) => state.addToCart);
 
   const load = useCallback(async () => {
     try {
@@ -104,18 +102,14 @@ export function SpeedKeyGrid() {
         return;
       }
       const variant = product.variants.find((v) => v.id === tile.variantId);
-      if (!variant?.id || product.trackingType === "serial" || ((!navigator.onLine || window.ezposDesktop) && product.trackingType === "batch")) {
+      if (!variant?.id || product.trackingType === "serial" || ((registerOffline() || window.ezposDesktop) && product.trackingType === "batch")) {
         toast.add({ title: "Select this item in the product grid to choose its tracking details.", type: "error" });
         return;
       }
-      const unit = await resolveDefaultSaleUnit(variant.id).catch(() => undefined);
-      if (!productCatalogActions.tryTakeVariantStock(variant.id, unit?.conversionFactor ?? 1)) {
-        toast.add({ title: "Insufficient stock for this speed key.", type: "error" });
-        return;
-      }
-      addToCart({ ...product, variants: [variant] }, unit ?? undefined);
+      const result = await addCatalogItem({ ...product, variants: [variant] });
+      if (result !== true) toast.add({ title: result.error, type: "error", priority: "high" });
     },
-    [addToCart],
+    [],
   );
 
   const sortedTiles = useMemo(

@@ -11,7 +11,7 @@ import { subscriptionEvents } from "../../db/schema/subscriptionEvents.js";
 import { supportTickets } from "../../db/schema/supportTickets.js";
 import { supportTicketMessages } from "../../db/schema/supportTickets.js";
 import { users } from "../../db/schema/users.js";
-import { NotFoundError } from "../../utils/handleError.js";
+import { ConflictError, NotFoundError } from "../../utils/handleError.js";
 import {
   cancelSubscription,
   changePlan,
@@ -244,16 +244,38 @@ export async function getOverview(): Promise<SaasOverview> {
     .orderBy(sql`sum(${saasInvoices.total}) DESC`);
 
   return {
+    // Compute each aggregate once for the admin overview. Deduplicate links
+    // before joining so assets linked to several products only count once.
     media:(await db.execute<SaasOverview["media"][number]>(sql`
-      select b.id as "businessId",b.name,
-      (coalesce(sum(a.bytes) filter(where a.state in ('processing','ready')),0)+coalesce((select sum(bytes) from storefront_media sm where sm.business_id=b.id),0))::float as bytes,
-      count(*) filter(where a.state='ready')::int assets,
-      count(*) filter(where a.state='processing')::int processing,
-      count(*) filter(where a.state='failed')::int failed,
-      count(*) filter(where a.state='ready' and not exists(select 1 from media_links l where l.asset_id=a.id))::int unused,
-      coalesce(sum(a.bytes) filter(where a.state='ready' and a.created_at>now()-interval '30 days'),0)::float recent,
-      (select (sp.limits->>'maxMediaStorageMb')::float*1048576 from subscriptions s join subscription_plans sp on sp.id=s.plan_id where s.business_id=b.id order by s.id desc limit 1) quota
-      from businesses b left join media_assets a on a.business_id=b.id group by b.id order by bytes desc`)).rows,
+      with latest_plan as (
+        select distinct on (business_id) business_id, plan_id
+        from subscriptions order by business_id, id desc
+      ), storefront as (
+        select business_id, sum(bytes) as bytes from storefront_media group by business_id
+      ), assets as (
+        select a.business_id,
+          sum(a.bytes) filter(where a.state in ('processing','ready')) as bytes,
+          count(*) filter(where a.state='ready')::int as ready,
+          count(*) filter(where a.state='processing')::int as processing,
+          count(*) filter(where a.state='failed')::int as failed,
+          count(*) filter(where a.state='ready' and l.asset_id is null)::int as unused,
+          sum(a.bytes) filter(where a.state='ready' and a.created_at>now()-interval '30 days') as recent
+        from media_assets a
+        left join (select distinct asset_id from media_links) l on l.asset_id=a.id
+        group by a.business_id
+      )
+      select b.id as "businessId", b.name,
+        (coalesce(a.bytes,0)+coalesce(sm.bytes,0))::float as bytes,
+        coalesce(a.ready,0) as assets, coalesce(a.processing,0) as processing,
+        coalesce(a.failed,0) as failed, coalesce(a.unused,0) as unused,
+        coalesce(a.recent,0)::float as recent,
+        (sp.limits->>'maxMediaStorageMb')::float*1048576 as quota
+      from businesses b
+      left join latest_plan lp on lp.business_id=b.id
+      left join subscription_plans sp on sp.id=lp.plan_id
+      left join storefront sm on sm.business_id=b.id
+      left join assets a on a.business_id=b.id
+      order by bytes desc`)).rows,
     businesses: businessCount,
     customers: customerCount,
     subscriptions: {
@@ -330,12 +352,7 @@ export async function listBusinesses(
       subscriptions,
       and(
         eq(subscriptions.businessId, businesses.id),
-        inArray(subscriptions.status, [
-          "trialing",
-          "active",
-          "past_due",
-          "suspended",
-        ]),
+        sql`not ${superseded}`,
       ),
     )
     .leftJoin(
@@ -395,6 +412,7 @@ export async function setBusinessStatus(
 
 export interface AdminSubscriptionSummary {
   id: number;
+  superseded: boolean;
   businessId: number;
   businessName: string;
   status: string;
@@ -406,12 +424,20 @@ export interface AdminSubscriptionSummary {
   pendingPlanId: number | null;
 }
 
+// Fully qualify the outer row even for single-table Drizzle selects.
+// A bare business_id/id inside the subquery would resolve to "newer".
+const superseded = sql<boolean>`exists (
+  select 1 from subscriptions newer
+  where newer.business_id = subscriptions.business_id and newer.id > subscriptions.id
+)`;
+
 export async function listSubscriptions(
   options: { status?: string | undefined } = {},
 ): Promise<AdminSubscriptionSummary[]> {
   return db
     .select({
       id: subscriptions.id,
+      superseded,
       businessId: subscriptions.businessId,
       businessName: businesses.name,
       status: subscriptions.status,
@@ -452,11 +478,17 @@ async function requireSubscription(subscriptionId: number) {
       id: subscriptions.id,
       businessId: subscriptions.businessId,
       status: subscriptions.status,
+      superseded,
     })
     .from(subscriptions)
     .where(eq(subscriptions.id, subscriptionId));
   if (!subscription) {
     throw new NotFoundError("Subscription not found.");
+  }
+  // A trial grant creates a new row. Business-scoped actions against a
+  // historical row must never change or cancel that newer subscription.
+  if (subscription.superseded) {
+    throw new ConflictError("This subscription has been replaced. Refresh and select the latest subscription.");
   }
   return subscription;
 }

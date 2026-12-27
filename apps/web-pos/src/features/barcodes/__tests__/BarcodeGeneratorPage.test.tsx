@@ -1,10 +1,11 @@
 import { render, screen } from "@testing-library/react";
 import { fireEvent } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { BarcodeGeneratorPage } from "../pages/BarcodeGeneratorPage.js";
 import { server } from "@/test/msw/server.js";
+import * as printing from "@/features/hardware/public/printing";
 
 function renderPage() {
   const queryClient = new QueryClient({
@@ -18,6 +19,31 @@ function renderPage() {
 }
 
 describe("BarcodeGeneratorPage", () => {
+  it("starts on the 50 × 38 mm roll only for a configured thermal label route", async () => {
+    server.use(
+      http.get("*/barcodes/search", () =>
+        HttpResponse.json({ success: true, data: { rows: [], total: 0, page: 1, pageSize: 20 } }),
+      ),
+    );
+    const route = vi.spyOn(printing, "usesLabelPrinter").mockReturnValue(true);
+    try {
+      const page = renderPage();
+      expect(screen.getByLabelText("Label size")).toHaveTextContent("50 × 38 mm");
+      const copies = screen.getByLabelText("Copies per item");
+      fireEvent.change(copies, { target: { value: "1001" } });
+      expect(copies).toHaveValue(1000);
+      fireEvent.change(copies, { target: { value: "1.8" } });
+      expect(copies).toHaveValue(1);
+      page.unmount();
+      route.mockReturnValue(false);
+      renderPage();
+      expect(screen.getByLabelText("Label size")).toHaveTextContent("50 × 30 mm");
+      await screen.findByText(/No products match/i);
+    } finally {
+      route.mockRestore();
+    }
+  });
+
   it("renders the searchable catalog with barcode values", async () => {
     server.use(
       http.get("*/barcodes/search", () =>

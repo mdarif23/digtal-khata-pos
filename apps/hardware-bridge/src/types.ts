@@ -1,3 +1,5 @@
+import type { QueueState } from "./diagnostics/printerHealth.js";
+
 /**
  * Shared types for the ezPos hardware bridge.
  *
@@ -28,12 +30,21 @@ export interface PrinterConfig {
   printerName?: string;
 }
 
+export interface ReceiptPaperSensor {
+  queue: string;
+  port: string;
+  usbModel: string;
+}
+
 export interface BridgeConfig {
   /** ezPos backend base URL, e.g. https://api.example.com */
   backendUrl: string;
   pollIntervalMs: number;
   printers: PrinterConfig[];
   drawerPrinter?:string|undefined;
+  receiptQueue?: string | undefined;
+  receiptPaperSensor?: ReceiptPaperSensor | undefined;
+  labelQueue?: string | undefined;
 }
 
 export interface TerminalCredentials {
@@ -46,6 +57,7 @@ export interface TerminalCredentials {
 
 /** Terminal command as delivered by the backend claim endpoint. */
 export interface BridgeCommand {
+  print?: { bitmap: string; copies: number };
   id: number;
   terminalId: number;
   type: string;
@@ -61,6 +73,15 @@ export interface DrawerKickResult {
   detail: Record<string, unknown>;
 }
 
+export type QueueFault = Exclude<QueueState, "listed">;
+const queueFaults: ReadonlySet<unknown> = new Set<QueueFault>([
+  "paper_out", "jammed", "offline", "attention", "unknown", "missing", "unavailable",
+]);
+
+export function isQueueFault(value: unknown): value is QueueFault {
+  return queueFaults.has(value);
+}
+
 /**
  * Adapter failure with an honest "did bytes reach the device?" flag:
  * `bytesSent === false` means nothing left the machine (safe to report
@@ -69,7 +90,7 @@ export interface DrawerKickResult {
  */
 export class DrawerKickError extends Error {
   readonly bytesSent: boolean;
-  constructor(message: string, bytesSent: boolean) {
+  constructor(message: string, bytesSent: boolean, readonly queue?: QueueFault) {
     super(message);
     this.name = "DrawerKickError";
     this.bytesSent = bytesSent;

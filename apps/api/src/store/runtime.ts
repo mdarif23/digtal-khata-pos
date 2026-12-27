@@ -30,6 +30,7 @@ export async function inspectRuntime(client: PoolClient) {
 
 export async function startRuntime() {
   const client = await pool.connect();
+  let retained = false;
   try {
     const row = await inspectRuntime(client);
     if (!env.syncEnabled) {
@@ -39,7 +40,16 @@ export async function startRuntime() {
     const lock = await client.query("SELECT pg_try_advisory_lock(242, 1) AS acquired");
     if (!lock.rows[0].acquired) throw new Error("This database already has a running store server.");
     owner = client;
-    client.on("error", () => { owner = null; identity = null; recovery = true; });
+    retained = true;
+    client.once("error", () => {
+      if (owner !== client) return;
+      // A session-level lock is gone with its connection. Keep recovery
+      // mode active, and return the dead slot so shutdown can finish.
+      owner = null;
+      identity = null;
+      recovery = true;
+      client.release(true);
+    });
     if (!row.credential) return;
     const value = unseal(row.credential);
     if (value.fingerprint !== row.fingerprint || value.origin !== expectedOrigin() || row.origin !== value.origin ||
@@ -53,7 +63,7 @@ export async function startRuntime() {
     verification.reset(row.verified_at?.getTime() ?? 0, Date.parse(value.expiresAt));
     recovery = row.recovery;
   } finally {
-    if (owner !== client) client.release();
+    if (!retained) client.release();
   }
 }
 

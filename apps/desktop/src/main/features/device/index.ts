@@ -1,9 +1,20 @@
 import { DeviceAccessDenied, InstalledSession, offlineCash, type DeviceSnapshot, type DeviceTransport } from "@ezpos/pos-core";
 import { z } from "zod";
 import type { Journal } from "../../journal";
-import { WindowsProfile } from "./vault";
+import { WindowsProfile, type ReceiptPaperSensor } from "./vault";
+export { distinctPrinters, receiptPaperSensor, type ReceiptPaperSensor } from "./vault";
 
 const id = z.number().int().positive().max(2147483647);
+export const labelAccess = z.object({
+  accessMode: z.literal("full"),
+  user: z.object({ id }),
+  location: z.object({ id }),
+  terminalId: id,
+  businesses: z.array(z.object({ businessId: id, permissions: z.array(z.string()) })),
+}).refine(({ businesses }) => ["products.view", "products.print_labels"].every(
+  permission => businesses[0]?.permissions.includes(permission),
+));
+
 export const login = z.object({
   origin: z.string().url().max(256), businessId: id, locationId: id, terminalId: id,
   email: z.string().email(), password: z.string().min(1).max(128), code: z.string().regex(/^[a-f0-9]{20}$/i).optional(),
@@ -48,8 +59,8 @@ export class RegisterSession {
   private current?: Identity;
   readonly clock = offlineCash.trustedClock();
 
-  constructor(folder: string, db: Pick<Journal, "summary">) {
-    this.profile = new WindowsProfile(folder, db);
+  constructor(folder: string, db: Pick<Journal, "summary">, startup?: AbortSignal) {
+    this.profile = new WindowsProfile(folder, db, startup);
     if (this.profile.target) this.client = this.connect(this.profile.target.origin);
   }
 
@@ -66,7 +77,9 @@ export class RegisterSession {
   }
   get terminal() { return this.profile.target?.terminalId; }
   info() { return this.profile.info(); }
-  setPrinter(printer: string, width: 58 | 80) { return this.profile.setPrinter(printer, width); }
+  setPrinter(printer: string, width: 58 | 80, labelPrinter?: string, sensor?: ReceiptPaperSensor | null, autoDrawer?: boolean) {
+    return this.profile.setPrinter(printer, width, labelPrinter, sensor, autoDrawer);
+  }
   offline(snapshot: DeviceSnapshot) { return this.client!.offline(snapshot); }
   send(path: string, body?: unknown, shift?: number) {
     if (!this.current || !this.profile.target || !this.profile.session) throw new DeviceAccessDenied();

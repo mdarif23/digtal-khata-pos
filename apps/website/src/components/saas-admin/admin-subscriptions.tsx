@@ -23,6 +23,7 @@ const STATUS_FILTERS = [
   "past_due",
   "suspended",
   "canceled",
+  "expired",
 ] as const;
 
 export function AdminSubscriptions() {
@@ -176,6 +177,11 @@ export function AdminSubscriptions() {
                     {new Date(sub.currentPeriodEnd).toLocaleDateString()}
                   </td>
                   <td className="px-5 py-3">
+                    {sub.superseded ? (
+                      <span className="text-xs text-slate-500">
+                        {bn ? "পুরনো সাবস্ক্রিপশন" : "Previous subscription"}
+                      </span>
+                    ) : (
                     <div className="flex flex-wrap gap-1.5">
                       <select
                         aria-label={`Change plan for ${sub.businessName}`}
@@ -204,13 +210,16 @@ export function AdminSubscriptions() {
                       <Button
                         size="sm"
                         variant="outline"
-                        disabled={busyId === sub.id}
-                        onClick={() =>
-                          void run(sub.id, () => adminExtend(sub.id, 7))
-                        }
+                        disabled={busyId === sub.id || sub.status === "expired" || sub.status === "canceled"}
+                        onClick={() => void run(sub.id, () => adminExtend(sub.id, 7))}
                       >
                         {bn ? "+৭ দিন" : "+7d"}
                       </Button>
+                      {sub.status === "expired" && (
+                        <span className="text-xs text-amber-800">
+                          {bn ? "মেয়াদ শেষ। নবায়ন বা ট্রায়াল প্রয়োজন।" : "Expired. Renew or grant a trial to restore access."}
+                        </span>
+                      )}
                       {sub.status === "suspended" ? (
                         <Button
                           size="sm"
@@ -247,7 +256,7 @@ export function AdminSubscriptions() {
                         size="sm"
                         variant="ghost"
                         disabled={
-                          busyId === sub.id || sub.status === "canceled"
+                          busyId === sub.id || !["active", "trialing", "past_due"].includes(sub.status)
                         }
                         onClick={() =>
                           void run(sub.id, () =>
@@ -258,6 +267,7 @@ export function AdminSubscriptions() {
                         {bn ? "বাতিল" : "Cancel"}
                       </Button>
                     </div>
+                    )}
                   </td>
                 </tr>
               ))}

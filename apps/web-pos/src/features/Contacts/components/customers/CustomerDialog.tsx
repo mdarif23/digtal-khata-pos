@@ -18,6 +18,7 @@ import { Label } from "@/components/ui/label";
 import { Pencil, Plus, Save } from "lucide-react";
 import { createEntityPromiseToast } from "@/lib/toast-utils";
 import { useCustomerStore } from "@/store/useCustomerStore";
+import type { InputValue } from "@/types/customers.types";
 import { usePermissions } from "@/hooks/usePermissions";
 
 const customerFormSchema = z.object({
@@ -59,9 +60,11 @@ export interface EditableCustomer {
 export function CustomerDialog({
   trigger,
   editCustomer,
+  onCreated,
 }: {
   trigger?: ReactElement;
   editCustomer?: EditableCustomer;
+  onCreated?: (customer: InputValue) => void;
 }) {
   const isEdit = editCustomer !== undefined;
   const { hasPermission } = usePermissions();
@@ -87,6 +90,7 @@ export function CustomerDialog({
   const updateCustomer = useCustomerStore((state) => state.updateCustomer);
 
   function handleOpenChange(nextOpen: boolean) {
+    if (isSubmitting && !nextOpen) return;
     setOpen(nextOpen);
     setFormError("");
     if (!nextOpen && !isSubmitting) {
@@ -110,6 +114,8 @@ export function CustomerDialog({
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    // React portal events also bubble to the parent sale form.
+    event.stopPropagation();
     const result = customerFormSchema.safeParse(formData);
     if (!result.success) {
       setFormError(result.error.issues[0]?.message ?? "Check the form fields.");
@@ -122,7 +128,7 @@ export function CustomerDialog({
     const creditLimit =
       result.data.creditLimit === "" ? null : Number(result.data.creditLimit);
     try {
-      await createEntityPromiseToast({
+      const saved = await createEntityPromiseToast({
         data: {
           id: isEdit ? editCustomer.id : 0,
           name: result.data.name,
@@ -159,6 +165,7 @@ export function CustomerDialog({
             : {}),
         });
       }
+      if (!isEdit) onCreated?.(saved);
       setFormData(initialForm);
       setOpen(false);
     } catch (error: unknown) {

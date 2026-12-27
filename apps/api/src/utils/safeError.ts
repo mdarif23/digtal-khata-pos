@@ -1,4 +1,6 @@
 import type { Response } from "express";
+import { isDatabaseUnavailable } from "../config/db.js";
+import { noteApiFailure } from "../services/apiDiagnostics.js";
 import {
   BadRequestError,
   ConflictError,
@@ -9,8 +11,8 @@ import {
 
 /**
  * Maps known error classes to safe HTTP responses and never leaks internal
- * details (SQL messages, stack traces) for unexpected errors — those are
- * logged server-side and replaced with a generic message.
+ * details (SQL messages, stack traces) for unexpected errors. The server
+ * records a category alongside the request ID.
  *
  * New modules should use this instead of the legacy `handleError`, whose
  * fallback returns raw `err.message` to clients.
@@ -20,6 +22,14 @@ export function sendSafeError(
   err: unknown,
   fallbackMessage: string,
 ): Response {
+  if (isDatabaseUnavailable(err)) {
+    noteApiFailure(res, err, true);
+    return res.status(503).json({
+      success: false,
+      code: "DATABASE_UNAVAILABLE",
+      message: "The database is temporarily unavailable. Check the result before repeating a payment or sale.",
+    });
+  }
   if (matchesConstraint(err, "inventory_stock_transfer_hold")) {
     return res.status(409).json({ success: false, message: "Some of this stock is reserved for an approved transfer.", code: "TRANSFER_STOCK_HELD" });
   }
@@ -63,7 +73,7 @@ export function sendSafeError(
       ...(err.code ? { code: err.code } : {}),
     });
   }
-  console.error(err);
+  noteApiFailure(res, err);
   return res
     .status(500)
     .json({ success: false, message: fallbackMessage });

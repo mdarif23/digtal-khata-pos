@@ -31,6 +31,27 @@ describe("createWedgeDetector", () => {
     expect(scanBurst(wedge, "4006381333932", 2_000)).toMatchObject({ action: "scan" });
   });
 
+  it("only treats a fast Tab as a terminator when opted in", () => {
+    for (const acceptTab of [false, true]) {
+      const wedge = createWedgeDetector({ acceptTab });
+      [..."50381234"].forEach((key, i) => wedge.feed(key, i * 5));
+      expect(wedge.feed("Tab", 40)).toEqual(
+        acceptTab ? { action: "scan", code: "50381234" } : { action: "ignore" },
+      );
+      expect(wedge.feed("Tab", 50).action).not.toBe("scan");
+    }
+  });
+
+  it("rejects late terminators, interrupted suffixes and overflowing input", () => {
+    const wedge = createWedgeDetector();
+    [..."50381234"].forEach((key, i) => wedge.feed(key, i * 5));
+    expect(wedge.feed("Enter", 250)).toEqual({ action: "typing" });
+    [..."5038"].forEach((key, i) => wedge.feed(key, 300 + i * 5));
+    expect(scanBurst(wedge, "1234", 410)).toEqual({ action: "typing" });
+    expect(scanBurst(wedge, "5".repeat(72))).toEqual({ action: "typing" });
+    expect(scanBurst(wedge, "50381234")).toEqual({ action: "scan", code: "50381234" });
+  });
+
   it("treats slow human typing as typing, never a scan", () => {
     const wedge = createWedgeDetector();
     let at = 1_000;

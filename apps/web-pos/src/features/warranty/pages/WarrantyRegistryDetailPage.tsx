@@ -10,7 +10,8 @@ import { PageContainer } from "@/components/common/PageContainer";
 import { getErrorMessage } from "@/utils/getErrorMessage";
 import { usePermissions } from "@/hooks/usePermissions";
 import { useWarrantyDetail } from "../hooks/useWarranties";
-import { formatCurrency, formatDate, formatDateTime } from "@/lib/format";
+import { formatCurrency, formatDateTime } from "@/lib/format";
+import { formatBusinessDate } from "@/lib/businessDay";
 import { WarrantyDataTable } from "../components/table/WarrantyDataTable";
 import { WarrantyStatusBadge } from "../components/WarrantyStatusBadge";
 import { ClaimCreationDialog } from "../components/ClaimCreationDialog";
@@ -142,7 +143,18 @@ export function WarrantyRegistryDetailPage() {
   }
 
   const detail = query.data;
-  const warranty = detail.warranty;
+  const warranty = {
+    ...detail.warranty,
+    timezone: detail.timezone,
+    status: detail.displayStatus ?? detail.warranty.status,
+    storedStatus: detail.warranty.status,
+    invoiceNumber: detail.invoiceNumber,
+    customerName: detail.customerName,
+    customerPhone: detail.customerPhone,
+    productName: detail.productName,
+    variantOptionLabel: detail.variantOptionLabel,
+    locationName: detail.locationName,
+  };
 
   return (
     <PageContainer width="narrow">
@@ -201,7 +213,7 @@ export function WarrantyRegistryDetailPage() {
                 )
               }
             />
-            <Fact label="Sale date" value={formatDate(detail.saleDate)} />
+            <Fact label="Sale date" value={formatBusinessDate(detail.saleDate, detail.timezone)} />
             <Fact label="Location" value={detail.locationName ?? "—"} />
           </CardContent>
         </Card>
@@ -216,8 +228,8 @@ export function WarrantyRegistryDetailPage() {
               value={`${durationLabel(warranty.duration, warranty.durationUnit)} · ${warranty.warrantyType}`}
             />
             <Fact label="Provider" value={warranty.provider ?? "Shop warranty"} />
-            <Fact label="Starts" value={formatDate(warranty.startDate)} />
-            <Fact label="Expires" value={formatDate(warranty.expiryDate)} />
+            <Fact label="Starts" value={formatBusinessDate(warranty.startDate, detail.timezone)} />
+            <Fact label="Expires" value={formatBusinessDate(warranty.expiryDate, detail.timezone)} />
             <Fact
               label="Quantity"
               value={`${warranty.quantity}${warranty.returnedQuantity ? ` (returned ${warranty.returnedQuantity})` : ""}`}
@@ -232,6 +244,9 @@ export function WarrantyRegistryDetailPage() {
                 )
               }
             />
+            {warranty.terms?.trim() && (
+              <Fact label="Terms" value={<span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{warranty.terms}</span>} />
+            )}
             {warranty.voidReason ? (
               <Fact
                 label="Void reason"

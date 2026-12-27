@@ -75,6 +75,10 @@ export function CartHeader({
         </Tooltip>
         {/* Same dialog the /customer page uses — one form, one validation. */}
         {!window.ezposDesktop && <CustomerDialog
+          onCreated={(customer) => {
+            form.setValue("customerId", customer.id, { shouldDirty: true, shouldValidate: true });
+            useCustomerStore.getState().setShowCustomerInfo(customer);
+          }}
           trigger={
             <Button
               type="button"

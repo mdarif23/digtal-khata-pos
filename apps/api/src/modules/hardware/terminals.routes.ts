@@ -15,6 +15,8 @@ import {
 } from "../../middleware/permissions.js";
 import { requireSurfaceModes } from "../../middleware/storefront.js";
 import { drawerCommandRateLimit } from "../../middleware/rateLimit.js";
+import { submitPrint, printStatus } from "./printing.js";
+import { rateLimit } from "express-rate-limit";
 
 const router = express.Router();
 
@@ -51,6 +53,11 @@ const operatorView = [
 const view = [...locationRead, requirePermission("pos_terminal.view")] as const;
 
 router.get("/api/terminals", ...operatorView, terminalsController.getTerminals);
+const printContext = [...locationRead, requireFullAccess, requireTerminalContext()] as const;
+router.post("/api/hardware/print", ...printContext,
+  rateLimit({ windowMs: 60000, limit: 60, keyGenerator: req => String(req.user?.id) }),
+  submitPrint);
+router.get("/api/hardware/print/:id", ...printContext, printStatus);
 router.get(
   "/api/terminals/:terminalId",
   ...view,

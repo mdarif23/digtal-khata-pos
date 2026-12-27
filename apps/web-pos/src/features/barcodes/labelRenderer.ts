@@ -56,9 +56,8 @@ async function renderLabelCellSvg(item: LabelItem, config: LabelConfig): Promise
   }
 }
 
-function fieldLines(item: LabelItem, config: LabelConfig): string[] {
+export function labelNameLines(item: LabelItem, config: LabelConfig): string[] {
   const lines: string[] = [];
-  if (config.includeShopName) lines.push("shop");
   if (config.includeProductName) lines.push(item.productName);
   if (config.includeVariantName && item.variantLabel) lines.push(item.variantLabel);
   if (config.includeSku) lines.push(`SKU: ${item.sku}`);
@@ -71,7 +70,7 @@ function fieldLines(item: LabelItem, config: LabelConfig): string[] {
 
 /** Builds one label cell's inner HTML (SVG placeholder + text fields). */
 function labelCellHtml(item: LabelItem, config: LabelConfig, svg: string | null, fields: LabelFieldValues): string {
-  const lines = fieldLines(item, config);
+  const lines = labelNameLines(item, config);
   const shopLine =
     config.includeShopName && fields.shopName
       ? `<div class="ez-label-shop">${escapeHtml(fields.shopName)}</div>`
@@ -81,7 +80,6 @@ function labelCellHtml(item: LabelItem, config: LabelConfig, svg: string | null,
       ? `<img class="ez-label-logo" src="${fields.logoDataUrl}" alt="" />`
       : "";
   const nameLines = lines
-    .filter((line) => line !== "shop")
     .map((line) => `<div class="ez-label-name">${escapeHtml(line)}</div>`)
     .join("");
   const price = config.includePrice
@@ -173,6 +171,7 @@ export async function renderLabelPagesHtml(
   .ez-label-shop { font-weight: 700; font-size: ${config.nameFontSizePt}pt; white-space: nowrap; }
   .ez-label-name { font-size: ${config.nameFontSizePt}pt; line-height: 1.15; overflow: hidden; max-height: 2.6em; }
   .ez-label-price { font-weight: 700; font-size: ${config.priceFontSizePt}pt; white-space: nowrap; }
+  .ez-label-barcode { max-width: 100%; }
   .ez-label-barcode svg { max-width: 100%; height: auto; display: block; }
   .ez-label-barcode-error { font-size: 6pt; color: #b91c1c; }
   .ez-label-logo { max-height: ${Math.max(4, config.barcodeHeightMm / 2)}mm; max-width: 80%; object-fit: contain; }

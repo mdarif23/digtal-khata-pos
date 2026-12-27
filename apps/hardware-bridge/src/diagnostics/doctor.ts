@@ -2,7 +2,7 @@ import { drawerPrinter, loadConfig, loadCredentials, dataDir, redactSecret } fro
 import { terminalSelf } from "../services/bridgeClient.js";
 import { createDrawerAdapter, RawTcpAdapter, SpoolerAdapter } from "../adapters/index.js";
 import { printerStates,printerAdvice } from "./printerHealth.js";
-import { listSpoolerPrinters } from "../adapters/spoolerAdapter.js";
+import { hasUniqueQueue, listSpoolerPrinters } from "../adapters/spoolerAdapter.js";
 import { buildDrawerKick } from "../protocols/escpos/commands.js";
 import type { BridgeConfig, TerminalCredentials } from "../types.js";
 
@@ -28,7 +28,8 @@ async function collect(
   let adapterMessage = "";
 
   if (config) {
-    const states=config.printers.some(p=>p.kind==="spooler")?await printerStates():new Map<string,"listed">();
+    const states = config.receiptQueue || config.labelQueue || config.printers.some(p => p.kind === "spooler")
+      ? await printerStates() : new Map<string, "listed">();
     for (const printer of config.printers) {
       const state=states.get(printer.printerName??"");
       printers.push(
@@ -50,19 +51,38 @@ async function collect(
           let spooler = "";
           try {
             const names = listSpoolerPrinters();
-            adapterOk=names.includes(first.printerName!);
+            adapterOk=hasUniqueQueue(names, first.printerName!);
             spooler = names.length > 0 ? `spooler lists ${names.length} printer(s)` : "spooler lists no printers";
           } catch (error) {
             spooler = `spooler enumeration failed: ${error instanceof Error ? error.message : String(error)}`;
           }
-          const state=states.get(first.printerName!);
-          if(state&&state!=="listed")adapterOk=false;
-          adapterMessage = `spooler adapter for "${first.printerName}" — ${spooler}. ${state??(adapterOk?"listed":"missing")}. ${printerAdvice(state??(adapterOk?"listed":"missing"))}`;
+          const state=adapterOk ? states.get(first.printerName!) ?? "unknown" : "missing";
+          adapterOk=state==="listed";
+          adapterMessage = `spooler adapter for "${first.printerName}" — ${spooler}. ${state}. ${printerAdvice(state)}`;
 
         }
         adapter.dispose();
       } catch (error) {
         adapterMessage = `Adapter error: ${error instanceof Error ? error.message : String(error)}`;
+      }
+    }
+    if (config.receiptQueue || config.labelQueue) {
+      let queues: string[] = [];
+      try { queues = listSpoolerPrinters(); } catch { /* Unavailable queues fail closed. */ }
+      const problems: string[] = [];
+      for (const [role, name] of [["Receipt", config.receiptQueue], ["Label", config.labelQueue]] as const) {
+        if (!name) continue;
+        const state = hasUniqueQueue(queues, name) ? states.get(name) ?? "unknown" : "missing";
+        printers.push(`${role} → ${name} · ${state} · ${printerAdvice(state)}`);
+        if (state !== "listed") problems.push(role);
+      }
+      if (!config.printers.length) {
+        adapterOk = true;
+        adapterMessage = "Print queues only. Drawer disabled.";
+      }
+      if (problems.length) {
+        adapterOk = false;
+        adapterMessage += " Check the configured queues for " + problems.join(", ") + ".";
       }
     }
   }

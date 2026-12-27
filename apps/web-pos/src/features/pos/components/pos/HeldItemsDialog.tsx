@@ -76,14 +76,17 @@ export function HeldItemsDialog({
                       return;
                     }
                     if (lines.length > 0 && !useCartStore.getState().cart.length) {
-                      if (!(await removeHoldCart(cart.id))) {
-                        toast.add({type:"warning", title:"Could not claim that hold. Check the current list before continuing."});
-                        return;
-                      }
-                      addHoldItemsToCart(lines);
+                      await addHoldItemsToCart(lines, async () => {
+                        if (!(await removeHoldCart(cart.id))) {
+                          throw Error("Could not claim that hold. Check the current list before continuing.");
+                        }
+                      });
                       if (cart.pricing) restorePricing(cart.pricing);
                       handleOpenChange(false);
                     }
+                    } catch (error) {
+                      toast.add({type: "error", priority: "high", title: "Could not restore basket",
+                        description: error instanceof Error ? error.message : "Please try again."});
                     } finally {
                       retrieving.current = false;
                       setBusy(false);

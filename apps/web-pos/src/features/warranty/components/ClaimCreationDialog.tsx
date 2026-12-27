@@ -27,7 +27,7 @@ import { getErrorMessage } from "@/utils/getErrorMessage";
 import { useCreateWarrantyClaim } from "../hooks/useWarrantyClaims";
 import { useWarrantyLookup } from "../hooks/useWarranties";
 import { useDebouncedValue } from "../hooks/useDebouncedValue";
-import { formatDate } from "@/lib/format";
+import { businessDay, formatBusinessDate } from "@/lib/businessDay";
 import { durationLabel } from "../lib/warranty-format";
 import type {
   WarrantyClaimRow,
@@ -59,29 +59,21 @@ const claimFormSchema = z.object({
     .trim()
     .min(5, "Describe the reported problem (at least 5 characters).")
     .max(1000, "Keep the description under 1000 characters."),
-  receivedDate: z
-    .string()
-    .regex(/^\d{4}-\d{2}-\d{2}$/, "Pick a valid date."),
+  receivedDate: z.iso.date("Pick a valid date.").or(z.literal("")),
 });
 
 type ClaimFormValues = z.infer<typeof claimFormSchema>;
 
 /** Statuses the shop can no longer claim against (backend enforces too). */
-const BLOCKED_STATUSES = new Set(["voided", "replaced", "suspended"]);
-
-function todayInputValue(): string {
-  const now = new Date();
-  const offset = now.getTimezoneOffset() * 60_000;
-  return new Date(now.getTime() - offset).toISOString().slice(0, 10);
-}
+const BLOCKED_STATUSES = new Set(["voided", "replaced", "suspended", "expired"]);
 
 function EligibilityNotice({ warranty }: { warranty: WarrantyListRow }) {
   if (warranty.status === "expired") {
     return (
       <p className="rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning">
         This warranty expired
-        {warranty.expiryDate ? ` on ${formatDate(warranty.expiryDate)}` : ""}.
-        You can still file the claim — the shop decides whether to honour it.
+        {warranty.expiryDate ? ` on ${formatBusinessDate(warranty.expiryDate, warranty.timezone)}` : ""}.
+        New claims are unavailable.
       </p>
     );
   }
@@ -96,7 +88,7 @@ function EligibilityNotice({ warranty }: { warranty: WarrantyListRow }) {
     <p className="flex items-center gap-1.5 rounded-md border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">
       <ShieldCheck className="size-3.5" aria-hidden="true" />
       Warranty active — eligible for a claim
-      {warranty.expiryDate ? ` until ${formatDate(warranty.expiryDate)}` : ""}.
+      {warranty.expiryDate ? ` until ${formatBusinessDate(warranty.expiryDate, warranty.timezone)}` : ""}.
     </p>
   );
 }
@@ -132,7 +124,7 @@ export function ClaimCreationDialog({
     defaultValues: {
       claimType: "repair",
       reportedProblem: "",
-      receivedDate: todayInputValue(),
+      receivedDate: "",
     },
   });
 
@@ -146,9 +138,9 @@ export function ClaimCreationDialog({
     form.reset({
       claimType: "repair",
       reportedProblem: "",
-      receivedDate: todayInputValue(),
+      receivedDate: businessDay(new Date(), preselectedWarranty?.timezone),
     });
-  }, [open, form]);
+  }, [open, form, preselectedWarranty?.timezone]);
 
   const submitClaim = form.handleSubmit(async (values) => {
     if (!activeWarranty) return;
@@ -158,7 +150,7 @@ export function ClaimCreationDialog({
         warrantyId: activeWarranty.id,
         claimType: values.claimType,
         reportedProblem: values.reportedProblem,
-        receivedDate: values.receivedDate,
+        ...(values.receivedDate && { receivedDate: values.receivedDate }),
       });
       toast.add({
         type: "success",
@@ -178,7 +170,7 @@ export function ClaimCreationDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Create warranty claim</DialogTitle>
           <DialogDescription>
@@ -247,6 +239,7 @@ export function ClaimCreationDialog({
                       type="button"
                       onClick={() => {
                         setSelected(row);
+                        form.setValue("receivedDate", businessDay(new Date(), row.timezone));
                         setServerError("");
                       }}
                       className={`w-full rounded-md border px-3 py-2 text-left text-xs transition ${

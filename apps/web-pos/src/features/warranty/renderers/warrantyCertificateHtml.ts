@@ -9,6 +9,7 @@
  */
 
 export interface WarrantyCertificateWarrantyRow {
+  timezone?: string | undefined;
   warrantyNumber: string;
   customerName: string | null;
   customerPhone?: string | null;
@@ -84,11 +85,11 @@ function formatDurationLabel(duration: number, durationUnit: string): string {
 }
 
 /** Date-only medium format ("11 Nov 2027") for validity dates. */
-function formatDate(date: string | Date | null | undefined): string {
+function formatDate(date: string | Date | null | undefined, timeZone?: string): string {
   if (!date) return "—";
   const d = date instanceof Date ? date : new Date(date);
   if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString("en-GB", { dateStyle: "medium" });
+  return d.toLocaleDateString("en-GB", { dateStyle: "medium", timeZone });
 }
 
 /** Escape untrusted text for interpolation into the print HTML. */
@@ -139,12 +140,12 @@ export function renderWarrantyCertificateHtml(
       ${detailRow("Provider", esc(humanizeEnum(w.provider, PROVIDER_LABELS)))}
       ${detailRow("Coverage", esc(humanizeEnum(w.warrantyType, WARRANTY_TYPE_LABELS)))}
       ${detailRow("Duration", esc(formatDurationLabel(w.duration, w.durationUnit)))}
-      ${detailRow("Valid From", esc(formatDate(w.startDate)))}
-      ${detailRow("Valid Until", `<span class="bold">${esc(formatDate(w.expiryDate))}</span>`)}
+      ${detailRow("Valid From", esc(formatDate(w.startDate, w.timezone)))}
+      ${detailRow("Valid Until", `<span class="bold">${esc(formatDate(w.expiryDate, w.timezone))}</span>`)}
       ${w.invoiceNumber ? detailRow("Sale Invoice", `<span class="mono">${esc(w.invoiceNumber)}</span>`) : ""}
     </div>`;
 
-  const terms = w.terms
+  const terms = w.terms?.trim()
     ? `
     <div class="terms">
       <div class="section-title">Warranty Terms</div>
@@ -220,7 +221,7 @@ export function renderWarrantyCertificateHtml(
     .bold { font-weight: bold; }
     .section-title { text-transform: uppercase; letter-spacing: 0.5px; font-size: 85%; color: #555; border-bottom: 1px solid #e5e5e5; padding-bottom: 4px; margin-bottom: 6px; }
     .terms { margin-bottom: 22px; }
-    .terms p { margin: 0; }
+    .terms p { margin: 0; overflow-wrap: anywhere; }
     .pre-wrap { white-space: pre-wrap; }
     .claim-note { background: #f7f7f7; border-radius: 6px; padding: 12px 14px; font-size: 90%; color: #333; }
     .doc-footer {
@@ -263,8 +264,7 @@ export function renderWarrantyCertificateHtml(
   <div class="claim-note">
     To make a warranty claim, present this certificate together with your
     original invoice at the issuing store. Coverage is provided by
-    ${esc(humanizeEnum(w.provider, PROVIDER_LABELS).toLowerCase())} and is
-    subject to the terms above.
+    ${esc(humanizeEnum(w.provider, PROVIDER_LABELS).toLowerCase())}${terms ? " and is subject to the terms above" : ""}.
   </div>
 
   <div class="doc-footer">

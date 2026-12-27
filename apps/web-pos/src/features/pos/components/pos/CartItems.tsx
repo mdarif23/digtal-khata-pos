@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import "@/i18n/index.js";
-import { Minus, Plus, ShoppingCart, Trash2 } from "lucide-react";
+import { ChevronDown, Ellipsis, Minus, Plus, ShoppingCart, Trash2 } from "lucide-react";
 import { CartAdjustments } from "./CartAdjustments.js";
 import { ClearCartDialog } from "./ClearCartDialog.js";
 import type { DiscountType } from "../../types/cart.types.js";
@@ -120,38 +120,30 @@ function CartCustomerInfo() {
   const customerDue = knownDues && dues.rows.find((c) => c.customerId === id);
 
   return (
-    <Card className="my-2">
-      <CardContent className="grid grid-cols-2 gap-x-3 gap-y-1.5 px-4 py-3 text-sm">
-        <div className="min-w-0">
-          <span className="text-xs text-muted-foreground">
-            {t("common:name", { defaultValue: "Name" })}
+    <details key={id} className="group mb-2 rounded-lg border bg-muted/30 text-sm">
+      <summary className="flex cursor-pointer list-none items-center gap-2 px-2 py-1.5">
+        <span className="min-w-0 flex-1 truncate font-medium" title={name}>{name}</span>
+        <span className="max-w-[35%] truncate text-xs text-muted-foreground" title={phone}>{phone}</span>
+        {knownDues && (customerDue ? (
+          <span className="text-xs font-semibold tabular-nums text-destructive">
+            {t("pos:totalDue")} {formatCurrency(customerDue.totalDue)}
           </span>
-          <p className="truncate font-medium">{name}</p>
-        </div>
-        <div className="min-w-0">
-          <span className="text-xs text-muted-foreground">
-            {t("common:phone", { defaultValue: "Phone" })}
-          </span>
-          <p className="truncate">{phone}</p>
-        </div>
+        ) : <span className="text-xs text-success">{t("pos:noDue")}</span>)}
+        <ChevronDown aria-hidden className="size-4 shrink-0 group-open:rotate-180" />
+      </summary>
+      <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 border-t p-2">
+        <p className="break-words">{name}</p>
+        <p className="break-words">{phone}</p>
         {address ? (
           <div className="col-span-2 min-w-0">
             <span className="text-xs text-muted-foreground">
               {t("common:address", { defaultValue: "Address" })}
             </span>
-            <p className="truncate">{address}</p>
+            <p className="break-words">{address}</p>
           </div>
         ) : null}
-        {knownDues && (customerDue ? (
+        {customerDue && (
           <div className="col-span-2 rounded-md bg-muted/50 px-3 py-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs text-muted-foreground">
-                {t("pos:totalDue", { defaultValue: "Total due" })}
-              </span>
-              <span className="font-semibold tabular-nums text-destructive">
-                {formatCurrency(customerDue.totalDue ?? 0)}
-              </span>
-            </div>
             <div className="mt-0.5 flex items-center justify-between text-xs text-muted-foreground">
               <span>
                 {t("pos:billed", {
@@ -167,13 +159,7 @@ function CartCustomerInfo() {
               </span>
             </div>
           </div>
-        ) : (
-          <div className="col-span-2 flex items-center gap-2 text-xs text-muted-foreground">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-success/10 px-2 py-0.5 font-medium text-success">
-              {t("pos:noDue", { defaultValue: "No due" })}
-            </span>
-          </div>
-        ))}
+        )}
         {loyaltyBalance !== null && (
           <div className="col-span-2 flex items-center justify-between text-xs text-muted-foreground">
             <span>{t("pos:loyaltyPoints", { defaultValue: "Loyalty points" })}</span>
@@ -207,8 +193,8 @@ function CartCustomerInfo() {
             </span>
           </div>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </details>
   );
 }
 
@@ -235,7 +221,7 @@ export default function CartItems({ prices }: { prices?: QuoteTotals["prices"] }
           <ShortcutsHint />
         </div>
       ) : (
-        <div className="flex flex-col gap-3">
+        <div className="flex flex-col gap-1.5">
           {cart.map((item) => (
             <CartItemRow
               // Lines are keyed by (variant, unit): a Box line and a Pcs line
@@ -314,6 +300,7 @@ function CartItemRow({ item, quotedPrice }: { item: CartItem; quotedPrice?: NonN
   const isBatchLine = item.trackingType === "batch";
   const [isSerialOpen, setIsSerialOpen] = useState(false);
   const [isBatchOpen, setIsBatchOpen] = useState(false);
+  const [pricingOpen, setPricingOpen] = useState(false);
   const setLineBatch = useCartStore((s) => s.setLineBatch);
   const showStockError = () =>
     toast.add({
@@ -385,23 +372,22 @@ function CartItemRow({ item, quotedPrice }: { item: CartItem; quotedPrice?: NonN
   };
 
   return (
-    <Card className="overflow-hidden shadow-none">
-      {/* Compact density: the POS must show 5+ lines on a laptop — controls
-          share ONE toolbar row instead of stacking three always-open blocks. */}
-      <CardContent className="p-2 sm:p-3">
+    <Card data-testid="cart-line" className="overflow-hidden rounded-lg py-0 shadow-none">
+      <CardContent className="gap-1.5 px-2 py-1.5">
         <div className={trackedUnits ? "flex flex-wrap items-center gap-2" : "flex flex-wrap items-center gap-2 sm:flex-nowrap"}>
-          <div className="h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-muted/40">
+          <div className="size-9 shrink-0 overflow-hidden rounded-md bg-muted/40">
             <ProductImage src={item.variants[0]?.imageUrl??item.imageUrl ?? null} alt={item.name} />
           </div>
 
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="truncate font-medium">{item.name}</span>
-            <span className="text-sm text-muted-foreground">
+            <span className="truncate font-medium" title={item.name}>{item.name}</span>
+            <span className="text-xs text-muted-foreground">
               {unitPrice.toFixed(2)} × {quantity}
               {isUomLine && item.unitAbbreviation ? ` ${item.unitAbbreviation}` : ""}{" "}
               ={" "}
               <span className="font-semibold text-foreground">
-                {line.base.toFixed(2)}
+                {line.discountAmount > 0 && <s className="mr-1 font-normal">{line.base.toFixed(2)}</s>}
+                {line.total.toFixed(2)}
               </span>
               {isUomLine && (
                 <span className="ml-1.5 text-xs">
@@ -411,7 +397,7 @@ function CartItemRow({ item, quotedPrice }: { item: CartItem; quotedPrice?: NonN
               )}
             </span>
 
-            <div className="flex flex-wrap items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1 empty:hidden">
               {(isUomLine || hasPackagingUnits) && (!isSerial || trackedUnits) && (
                 <UnitSwitcher
                   units={units}
@@ -422,18 +408,16 @@ function CartItemRow({ item, quotedPrice }: { item: CartItem; quotedPrice?: NonN
               )}
 
               {quotedPrice?.source && <span className="text-xs text-muted-foreground">{quotedPrice.source.name}</span>}
-              {(!window.ezposDesktop || (window.ezposDesktop.pricing && hasPermission("pos.apply_discount"))) && <CartItemDiscount
-                variantId={variantId}
-                discount={item.discount}
-                lineBase={line.base}
-                lineTotal={line.total}
-                hasDiscount={line.discountAmount > 0}
-                addDiscount={(id,value,type)=>addDiscount(id,value,type,lineUnit)}
-              />}
-
-              <PriceOverrideDialog item={item} variantId={variantId} lineUnit={lineUnit} />
             </div>
           </div>
+          {!window.ezposDesktop && (
+            <Button type="button" size="icon-sm" variant={pricingOpen ? "secondary" : "ghost"}
+              aria-label={t("pos:linePricing", { name: item.name })}
+              title={t("pos:linePricing", { name: item.name })}
+              aria-expanded={pricingOpen} onClick={() => setPricingOpen(!pricingOpen)}>
+              <Ellipsis />
+            </Button>
+          )}
 
           {isSerial ? (
             <>
@@ -625,6 +609,16 @@ function CartItemRow({ item, quotedPrice }: { item: CartItem; quotedPrice?: NonN
             </>
           )}
         </div>
+        {(pricingOpen || window.ezposDesktop) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-1.5 empty:hidden">
+            {(!window.ezposDesktop || (window.ezposDesktop.pricing && hasPermission("pos.apply_discount"))) && (
+              <CartItemDiscount variantId={variantId} discount={item.discount}
+                lineBase={line.base} lineTotal={line.total} hasDiscount={line.discountAmount > 0}
+                addDiscount={(id, value, type) => addDiscount(id, value, type, lineUnit)} />
+            )}
+            <PriceOverrideDialog item={item} variantId={variantId} lineUnit={lineUnit} />
+          </div>
+        )}
       </CardContent>
     </Card>
   );
@@ -695,11 +689,19 @@ export function CartCalculation({
             </Button>
           </div>
         )}
-        <CartAdjustments
-          form={form}
-          showCoupon={!desktop || !!window.ezposDesktop?.pricing}
-          hasItems={cart.length > 0}
-        />
+        {desktop ? (
+          <CartAdjustments form={form} showCoupon={!!window.ezposDesktop?.pricing} hasItems={cart.length > 0} />
+        ) : (
+          <details className="group col-span-12">
+            <summary className="flex cursor-pointer list-none items-center justify-between py-1 text-xs font-medium">
+              {t("pos:couponAndCharges")}
+              <ChevronDown aria-hidden className="size-4 group-open:rotate-180" />
+            </summary>
+            <div className="grid grid-cols-2 items-center gap-2 pb-1 [&>div]:col-span-1">
+              <CartAdjustments form={form} showCoupon hasItems={cart.length > 0} />
+            </div>
+          </details>
+        )}
         <div className="col-span-12">
           {/* payment charges the authoritative quote total — it already
               includes the coupon discount and the inclusive/exclusive tax
@@ -739,6 +741,7 @@ function CartTextModal({
 
   return (
     <>
+      <div className="max-h-[18dvh] overflow-y-auto">
       <div className="flex justify-between border-b pb-1 text-sm text-muted-foreground">
         <span>
           {totalItemsCount === 1
@@ -878,6 +881,7 @@ function CartTextModal({
           <span className="tabular-nums">{tk(Number(charge.amount) || 0)}</span>
         </div>
       ))}
+      </div>
       <div className="flex items-center justify-between border-t pt-1 font-semibold">
         <span>{t("pos:totalDue", { defaultValue: "Total due" })}</span>
         <span className="text-base tracking-tight tabular-nums">

@@ -17,6 +17,7 @@ export type WarrantyStatus =
 
 /** One row of GET /warranties (list + lookup share the shape). */
 export interface WarrantyListRow {
+  timezone?: string | undefined;
   id: number;
   warrantyNumber: string;
   status: WarrantyStatus;
@@ -63,7 +64,10 @@ export type WarrantyLookupType = "serial" | "invoice" | "phone" | "number";
 
 /** GET /warranties/:id — facts plus the full warranty record. */
 export interface WarrantyDetail {
-  warranty: WarrantyListRow;
+  timezone?: string;
+  displayStatus?: WarrantyStatus;
+  warranty: Omit<WarrantyListRow, "customerName" | "customerPhone" | "productName" |
+    "variantOptionLabel" | "invoiceNumber" | "locationName" | "storedStatus"> & { terms: string | null };
   invoiceNumber: string | null;
   saleDate: string | null;
   customerName: string | null;
@@ -188,7 +192,9 @@ export interface WarrantyClaimEvent {
 
 /** GET /warranty-claims/:id */
 export interface WarrantyClaimDetail {
+  timezone?: string;
   claim: WarrantyClaim;
+  receivedDay?: string | null;
   warrantyNumber: string;
   warrantyStartDate: string | null;
   warrantyExpiryDate: string | null;

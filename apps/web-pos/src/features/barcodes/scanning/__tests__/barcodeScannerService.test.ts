@@ -179,6 +179,42 @@ describe("createBarcodeScanner", () => {
     expect(state.pending).toBe(0);
   });
 
+  it("accepts a deliberate rescan after a clock correction and suppresses its echo", async () => {
+    let now = 60_000;
+    lookupMock.mockResolvedValue(makeMatch());
+    const scanner = createBarcodeScanner({ now: () => now });
+    scanner.handleScan("50381234");
+    await flush();
+    now = 1_000;
+    scanner.handleScan("50381234");
+    scanner.handleScan("50381234");
+    await flush();
+    expect(lookupMock).toHaveBeenCalledTimes(2);
+    expect(scanner.getState().scanCount).toBe(2);
+  });
+
+  it("drains 100 rapid scans in order despite echoes and a lookup failure", async () => {
+    const codes = Array.from({ length: 100 }, (_, i) => String(50381234 + i));
+    const resolved: string[] = [];
+    const scanner = createBarcodeScanner({
+      now: () => 1000,
+      onResolve: match => { resolved.push(match.barcode); },
+    });
+    lookupMock.mockImplementation(async (barcode: string) => {
+      if (barcode === codes[45]) throw new Error("lookup interrupted");
+      return makeMatch({ barcode });
+    });
+    for (const code of codes) {
+      scanner.handleScan(code);
+      scanner.handleScan(code + "\r\n");
+    }
+    expect(scanner.getState().pending).toBe(100);
+    await flush();
+    expect(lookupMock).toHaveBeenCalledTimes(100);
+    expect(resolved).toEqual(codes.filter((_, i) => i !== 45));
+    expect(scanner.getState()).toMatchObject({ pending: 0, scanCount: 100 });
+  });
+
   it("preserves scan order and serializes processing", async () => {
     let nowMs = 1_000;
     const a = deferred<LookupResponse>();

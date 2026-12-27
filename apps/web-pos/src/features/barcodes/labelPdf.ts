@@ -57,22 +57,20 @@ export async function downloadLabelsPdf(
       pdf!.addPage([layout.pageWidthMm, layout.pageHeightMm], layout.pageWidthMm > layout.pageHeightMm ? "landscape" : "portrait");
     }
 
-    for (const cell of layout.cells) {
-      // The label cell's SVG (bars) is regenerated as a standalone element —
-      // svg2pdf needs an <svg> node, not HTML context.
-      const barcodeSvg = pageElement.querySelectorAll(".ez-label-barcode svg")[layout.cells.indexOf(cell)];
-      if (barcodeSvg instanceof Element) {
-        const standalone = svgElementFromString(barcodeSvg.outerHTML);
-        // Barcode block sits centered; compute a conservative box from the
-        // cell rect minus padding — svg2pdf scales the symbol to fit width.
-        const padding = config.paddingMm;
-        await svg2pdfFn(standalone, pdf, {
-          x: cell.xMm + padding,
-          y: cell.yMm + cell.heightMm / 2 - config.barcodeHeightMm / 2 - 2,
-          width: cell.widthMm - padding * 2,
-          height: config.barcodeHeightMm + 6,
-        });
-      }
+    const slots = pageElement.querySelectorAll(".ez-label-slot");
+    for (const [cellIndex, cell] of layout.cells.entries()) {
+      // Select within each slot so an invalid code can never shift another
+      // product's symbol into this position on a sheet.
+      const barcodeSvg = slots[cellIndex]?.querySelector(".ez-label-barcode svg");
+      if (!barcodeSvg) throw new Error("Fix the invalid barcode before exporting labels.");
+      const standalone = svgElementFromString(barcodeSvg.outerHTML);
+      const padding = config.paddingMm;
+      await svg2pdfFn(standalone, pdf, {
+        x: cell.xMm + padding,
+        y: cell.yMm + cell.heightMm / 2 - config.barcodeHeightMm / 2 - 2,
+        width: cell.widthMm - padding * 2,
+        height: config.barcodeHeightMm + 6,
+      });
     }
 
     // Text fields: drawn with jsPDF text at the cell layout (top-down).
@@ -104,7 +102,8 @@ export async function downloadLabelsPdf(
         pdf!.setFontSize(config.priceFontSizePt);
         pdf!.setFont("helvetica", "bold");
         pdf!.text(
-          `৳ ${item.sellingPrice.toFixed(2)}`,
+          // Built-in Helvetica lacks the Bangla taka glyph.
+          `BDT ${item.sellingPrice.toFixed(2)}`,
           cell.xMm + padding,
           cell.yMm + cell.heightMm - padding - 1,
         );

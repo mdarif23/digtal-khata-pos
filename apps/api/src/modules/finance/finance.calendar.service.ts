@@ -14,7 +14,7 @@ import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from ".
 import { businessLocalDate, decimalToMinor, formatMinor, toMoneyString } from "../../utils/money.js";
 import { advancePeriod } from "../expenses/expenses.templates.service.js";
 import { getPurchaseReceivedAmountsInTx } from "../purchases/receive/receive.service.js";
-import { activeWriteOffTotalSql } from "./receivableWriteOffs.service.js";
+import { invoiceReceivableSql } from "../../utils/invoiceReceivable.js";
 import { readFinancingPortfolio } from "./finance.financing.service.js";
 
 export const calendarKinds = ["receivable", "payable", "commitment", "recurring_expense", "payroll", "settlement", "financing"] as const;
@@ -91,19 +91,13 @@ function dateInWindow(column: SQL, window: Window) {
 
 function readReceivables(tx: Tx, business: number, ids: number[] | null, currency: string, timezone: string, window: Window) {
   return tx.execute<AmountRow>(sql`
-    WITH due AS (
-      SELECT s.*, coalesce(p.paid, 0) AS applied_payment, coalesce(r.refunded, 0) AS applied_refund,
-        ${activeWriteOffTotalSql(sql`s.id`, sql`s.business_id`)} AS applied_writeoff
+    WITH balance AS (
+      SELECT s.*, greatest(0, ${invoiceReceivableSql("s").outstanding}) AS outstanding
       FROM sales s
-      LEFT JOIN LATERAL (SELECT sum(amount) AS paid FROM sale_payments WHERE business_id=s.business_id AND sale_id=s.id) p ON true
-      LEFT JOIN LATERAL (SELECT sum(refund_total) AS refunded FROM sale_refunds WHERE business_id=s.business_id AND sale_id=s.id) r ON true
       WHERE s.business_id=${business} AND s.channel='pos' AND s.customer_id IS NOT NULL
         AND s.status IN ('completed', 'refunded', 'cancelled') AND ${byLocation(sql`s.location_id`, ids)}
         AND (coalesce(s.due_amount,0)>0 OR ${dateInWindow(sql`s.collection_due_date`, window)})
         AND (s.collection_due_date IS NULL OR s.collection_due_date <= ${window.to}::date)
-    ), balance AS (
-      SELECT *, greatest(0, coalesce(final_total,0) - applied_payment - applied_refund - applied_writeoff) AS outstanding
-      FROM due
     )
     SELECT 'receivable:' || id AS id, 'receivable' AS kind, id AS "sourceId", invoice_number AS reference,
       ((purchase_date AT TIME ZONE 'UTC') AT TIME ZONE ${timezone})::date::text AS "sourceDate",

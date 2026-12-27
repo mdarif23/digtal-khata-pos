@@ -21,7 +21,9 @@ export interface SaleReceiptTaxDetail {
  * omit it.
  */
 export interface SaleReceiptItemWarranty {
+  timezone?: string;
   warrantyNumber: string;
+  terms?: string | null;
   provider: string;
   warrantyType: string;
   duration: number;

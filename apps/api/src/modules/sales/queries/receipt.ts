@@ -28,7 +28,9 @@ const enteredUnits = alias(units, "entered_units");
 
 /** Per-line warranty summary embedded in the receipt payload. */
 export interface WarrantyReceiptSummary {
+  timezone: string;
   warrantyNumber: string;
+  terms: string | null;
   provider: string;
   warrantyType: string;
   duration: number;
@@ -202,6 +204,8 @@ export async function readSaleReceipt(businessId: number, saleId: number, allowe
     if (!warrantyByItem.has(row.saleItemId)) {
       warrantyByItem.set(row.saleItemId, {
         warrantyNumber: row.warrantyNumber,
+        terms: row.terms,
+        timezone: row.timezone,
         provider: row.provider,
         warrantyType: row.warrantyType,
         duration: row.duration,

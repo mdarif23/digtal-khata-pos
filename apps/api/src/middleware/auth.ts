@@ -1,10 +1,13 @@
 import type { NextFunction, Request, Response } from "express";
 import { eq } from "drizzle-orm";
 import { jwtVerify } from "jose";
+import { ZodError } from "zod";
 import { db } from "../db/schema/index.js";
 import { users } from "../db/schema/users.js";
 import { localAccess } from "../store/access.js";
 import { env } from "../config/env.js";
+import { ForbiddenError, UnauthorizedError } from "../utils/handleError.js";
+import { sendSafeError } from "../utils/safeError.js";
 
 const jwtSecret = new TextEncoder().encode(env.jwtSecret);
 
@@ -52,10 +55,13 @@ export async function requireAuth(
     return res.status(401).json(AUTH_REQUIRED);
   }
 
+  // Distinguish a bad credential from an unavailable account lookup.
+  // A spurious 401 causes every active browser tab to rotate its cookie.
+  const verified = await jwtVerify(token, jwtSecret, { algorithms: ["HS256"] })
+    .catch(() => null);
+  if (!verified) return res.status(401).json(AUTH_INVALID);
+  const { payload } = verified;
   try {
-    const { payload } = await jwtVerify(token, jwtSecret, {
-      algorithms: ["HS256"],
-    });
     let userId: number;
     let storeVersion = payload.storeVersion;
     if (env.windowsPilot && payload.typ === "installed-access" && registerRoute(req)) {
@@ -107,8 +113,10 @@ export async function requireAuth(
       emailVerified: user.emailVerified !== null,
     };
     next();
-  } catch {
-    // Signature, expiry, or malformed token — never leak which one.
-    return res.status(401).json(AUTH_INVALID);
+  } catch (err) {
+    if (err instanceof UnauthorizedError || err instanceof ForbiddenError || err instanceof ZodError) {
+      return res.status(401).json(AUTH_INVALID);
+    }
+    return sendSafeError(res, err, "Unable to verify the account right now.");
   }
 }
