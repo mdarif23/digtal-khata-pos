@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { Text, View } from "react-native";
+import { ProductCamera } from "./register/ProductCamera";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import type { phoneCounter } from "../platform/counter";
 import { ui, Button, Field } from "./ui";
@@ -58,6 +59,17 @@ export function PhoneScanner({
       if (link) await api.scan(code);
       else await api.pair(code);
     });
+  const fail = () => {
+    stop();
+    void run(async () => {
+      throw Error(t("Check camera access.", "ক্যামেরার অনুমতি যাচাই করুন।"));
+    });
+  };
+  const receive = (code: string) => {
+    if (!active.current || busy) return;
+    stop();
+    void send(code);
+  };
   return (
     <>
       <Text style={ui.title}>
@@ -100,38 +112,23 @@ export function PhoneScanner({
         </View>
       ) : camera ? (
         <>
-          <CameraView
-            style={{ height: 260 }}
-            barcodeScannerSettings={{
-              barcodeTypes: link
-                ? [
-                    "ean13",
-                    "ean8",
-                    "upc_a",
-                    "upc_e",
-                    "code128",
-                    "code39",
-                    "itf14",
-                  ]
-                : ["qr"],
-            }}
-            onMountError={() => {
-              stop();
-              void run(async () => {
-                throw Error("Check camera access.");
-              });
-            }}
-            onBarcodeScanned={({ data }) => {
-              if (!active.current || busy) return;
-              stop();
-              void send(data);
-            }}
-          />
-          <Button
-            disabled={busy}
-            title={t("Cancel scan", "স্ক্যান বন্ধ")}
-            onPress={stop}
-          />
+          {link ? (
+            <ProductCamera bn={bn} enabled={!busy} onCancel={stop} onError={fail} onRead={receive} />
+          ) : (
+            <CameraView
+              style={{ height: 260 }}
+              barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
+              onMountError={fail}
+              onBarcodeScanned={({ data }) => receive(data)}
+            />
+          )}
+          {!link && (
+            <Button
+              disabled={busy}
+              title={t("Cancel scan", "স্ক্যান বন্ধ")}
+              onPress={stop}
+            />
+          )}
         </>
       ) : (
         <>

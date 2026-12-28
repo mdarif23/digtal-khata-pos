@@ -11,16 +11,23 @@ const source = buildSync({
 
 // No real Electron, process launcher, filesystem, printer or network.
 function fixture(names=["Receipt", "Labels"], status="ready", success=true) {
-  const seen = {windows:[], probes:[], sensors:[], jobs:[], closed:0};
+  const seen = {windows:[], probes:[], sensors:[], jobs:[], raw:[], closed:0};
   class BrowserWindow {
     constructor(options) { seen.windows.push(options); }
     async loadURL(url) { seen.html=decodeURIComponent(url.slice(url.indexOf(",")+1)); }
+    setContentSize(w,h) { assert.deepEqual([w,h],[576,16]); }
     destroy() { seen.closed++; }
     webContents = {
       setWindowOpenHandler() {},
       async executeJavaScript(code) {
+        if (code.includes("style.zoom")) return 16;
         if (code.includes(".decode()")) seen.decoded=true;
         return code.includes("scrollHeight") ? 300 : true;
+      },
+      async capturePage() {
+        const pixels=Buffer.alloc(576*16*4,255);
+        if(!status?.blank) for(let j=0;j<48;j++) pixels.fill(0,j*4,j*4+3);
+        return {isEmpty:()=>false,getSize:()=>({width:576,height:16}),toBitmap:()=>pixels};
       },
       async getPrintersAsync() { return names.map(name=>({name,displayName:"Alias"})); },
       print(options, done) { seen.jobs.push(options); if(success!==null)done(success); },
@@ -32,6 +39,14 @@ function fixture(names=["Receipt", "Labels"], status="ready", success=true) {
     ["node:fs", {readFileSync:()=>Buffer.from("test font")}],
     ["node:child_process", {execFile(_exe, args, options, done) {
       const {EZPOS_HEALTH_QUEUE:Name, EZPOS_PAPER_PORT:port, EZPOS_PAPER_MODEL:model}=options.env;
+      if (options.env.EZPOS_RECEIPT_QUEUE) {
+        assert.equal(options.windowsHide,true);
+        assert.equal(options.env.EZPOS_RECEIPT_QUEUE,"Receipt");
+        return {stdin:{on(){},end(data){
+          seen.raw.push(Buffer.from(data,"base64"));
+          done(success?null:Error("timeout"),success?"accepted":"");
+        }}};
+      }
       seen.probes.push(Name);
       const script=Buffer.from(args.at(-1),"base64").toString("utf16le");
       assert.ok(!script.includes(Name));
@@ -155,4 +170,35 @@ test("mixed tender receipts show Paid and preserve the chosen paper width",async
   assert.equal(seen.jobs[0].deviceName,"Receipt");
   assert.equal(seen.jobs[0].pageSize.width,58000);
   assert.ok(seen.jobs[0].pageSize.height>=60000);
+});
+
+const thermal={queue:"Receipt",port:"USB001",usbModel:"VID_0FE6&PID_811E"};
+test("bound 80 mm thermal receipt uses one framed raster and cut, never the driver",async()=>{
+  const f=fixture(undefined,{Roll:18});
+  await f.printReceipt("copy",80,"Receipt",thermal);
+  assert.equal(f.seen.jobs.length,0);
+  assert.deepEqual(f.seen.sensors,[thermal]);
+  assert.equal(f.seen.raw.length,1);
+  const job=f.seen.raw[0];
+  assert.deepEqual([...job.subarray(0,10)],[27,64,29,118,48,0,72,0,16,0]);
+  assert.equal(job.length,10+16*72+7);
+  assert.deepEqual(job.subarray(10,16),Buffer.alloc(6,255));
+  assert.deepEqual(job.subarray(16,-7),Buffer.alloc(16*72-6));
+  assert.deepEqual([...job.subarray(-7)],[10,10,10,10,29,86,0]);
+  assert.equal(f.seen.closed,1);
+});
+test("blank image and missing paper block thermal output before dispatch",async()=>{
+  for(const state of [{Roll:18,blank:true},{Roll:126},{Roll:18,Port:"USB002"}]){
+    const f=fixture(undefined,state);
+    await assert.rejects(f.printReceipt("sale",80,"Receipt",thermal),/Check printer|out of paper/);
+    assert.equal(f.seen.raw.length+f.seen.jobs.length,0);
+    assert.equal(f.seen.closed,1);
+  }
+});
+test("uncertain thermal writes do not fall back to driver printing or replay",async()=>{
+  const f=fixture(undefined,{Roll:18},false);
+  await assert.rejects(f.printReceipt("sale",80,"Receipt",thermal),/outcome unknown/);
+  assert.equal(f.seen.raw.length,1);
+  assert.equal(f.seen.jobs.length,0);
+  assert.equal(f.seen.closed,1);
 });

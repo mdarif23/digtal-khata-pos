@@ -75,7 +75,7 @@ import { useFinancialApproval } from "@/features/finance/public/approval";
 import { usePermissions } from "@/hooks/usePermissions";
 import { SyncStatusIndicator } from "@/features/pos/components/pos/SyncStatus.js";
 import { NotificationBell } from "@/features/pos/components/pos/NotificationBell.js";
-import { useHardwareStore } from "@/hardware/deviceManager.js";
+import { activeDrawerConsent } from "@/hardware/deviceManager.js";
 import { requestDrawerOpen, saleDrawerNotice } from "@/features/hardware/public/drawer";
 import { currentTerminalId } from "@/auth/terminalBinding";
 import { useOfflineStore } from "@/features/pos/offline/offlineStore.js";
@@ -796,7 +796,7 @@ function Pos() {
       form.reset();
     },
     drawer(saleId) {
-      const enabled = window.ezposDesktop ? window.ezposDesktop.autoDrawer : useHardwareStore.getState().autoDrawerKick;
+      const enabled = window.ezposDesktop ? window.ezposDesktop.autoDrawer === true : activeDrawerConsent();
       if (!enabled || !currentTerminalId() || !hasPermission("cash_drawer.open")) return;
       setDrawerWarning({ saleId, message: "" });
       void requestDrawerOpen({ saleId }).then(result => {

@@ -8,6 +8,7 @@ vi.mock("./terminals.api", () => ({
   findDrawerRequest: find, getTerminalsApi: list, createDrawerCommandApi: create, getCommandStatusApi: read,
 }));
 vi.mock("../../hardware/deviceManager", () => ({
+  activeDrawerConsent: () => counter,
   useHardwareStore: { getState: () => ({ mode: "usb", connected: true, kickDrawer: kick }) },
 }));
 

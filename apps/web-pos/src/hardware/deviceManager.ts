@@ -1,3 +1,4 @@
+import { currentDrawerBinding } from "../auth/terminalBinding";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { DeviceMode, DeviceResult, ReceiptPrintPayload } from "./types.js";
@@ -20,7 +21,7 @@ import {
 
 interface HardwareState {
   mode: DeviceMode;
-  autoDrawerKick: boolean;
+  drawerConsent: { binding: NonNullable<ReturnType<typeof currentDrawerBinding>> } | null;
   usbSupported: boolean;
   connected: boolean;
   lastError: string | null;
@@ -40,14 +41,16 @@ export const useHardwareStore = create<HardwareState>()(
   persist(
     (set, get) => ({
       mode: "browser",
-      // New installed registers start without an accepted drawer. Preserve saved settings.
-      autoDrawerKick: typeof window === "undefined" || !window.ezposDesktop,
+      drawerConsent: null,
       usbSupported: isUsbSupported(),
       connected: false,
       lastError: null,
 
       setMode: (mode) => set({ mode }),
-      setAutoDrawerKick: (value) => set({ autoDrawerKick: value }),
+      setAutoDrawerKick: (value) => {
+        const binding = currentDrawerBinding();
+        set({ drawerConsent: value === true && binding && !window.ezposDesktop ? { binding } : null });
+      },
       refresh: () =>
         set({ connected: usbPrinterConnected(), usbSupported: isUsbSupported() }),
 
@@ -127,15 +130,23 @@ export const useHardwareStore = create<HardwareState>()(
       },
     }),
     {
-      // Mode and preference survive reloads; live device state does not.
       name: "ezpos-hardware",
-      partialize: (state) => ({
-        mode: state.mode,
-        autoDrawerKick: state.autoDrawerKick,
+      // Old profiles persisted a default-on switch with no record of consent.
+      // Only carry the print mode across reloads, never a live device or grant.
+      partialize: state => ({ mode: state.mode }),
+      merge: (saved, state) => ({
+        ...state,
+        mode: (saved as { mode?: unknown } | null)?.mode === "usb" ? "usb" : "browser",
+        drawerConsent: null,
       }),
     },
   ),
 );
+
+export function activeDrawerConsent(state = useHardwareStore.getState()) {
+  const consent = state.drawerConsent;
+  return consent && consent.binding === currentDrawerBinding() ? consent : null;
+}
 
 /** Builds the ReceiptPrintPayload from the receipt data the POS already has. */
 export function toPrintPayload(receipt: {

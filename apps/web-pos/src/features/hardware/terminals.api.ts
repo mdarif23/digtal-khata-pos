@@ -1,4 +1,6 @@
 import api from "../../api/axios.js";
+import type { AxiosRequestConfig } from "axios";
+import { activeDrawerConsent } from "../../hardware/deviceManager.js";
 
 /**
  * POS terminal (hardware bridge) API — mirrors the backend Phase 5
@@ -128,6 +130,13 @@ export async function createDrawerCommandApi(
   reason?: string,
   requestId:string=crypto.randomUUID(),
 ): Promise<HardwareCommand|WaitingApproval> {
+  // Axios may refresh a token between authorization and submission. A
+  // cancelled opt-in must stay cancelled across that asynchronous boundary.
+  const config: AxiosRequestConfig & { drawerAllowed?: () => boolean } = {};
+  if (saleId !== undefined && !window.ezposDesktop) {
+    const consent = activeDrawerConsent();
+    config.drawerAllowed = () => !!consent && consent.binding.terminalId === terminalId && activeDrawerConsent() === consent;
+  }
   const res = await api.post<{ success?: boolean; data: HardwareCommand|WaitingApproval }>(
     "/hardware/commands",
     {
@@ -136,6 +145,7 @@ export async function createDrawerCommandApi(
       ...(saleId !== undefined ? { saleId } : {}),
       ...(reason ? { reason } : {}),
     },
+    config,
   );
   return res.data.data;
 }

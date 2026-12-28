@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button.js";
 import { Switch } from "@/components/ui/switch.js";
 import { Badge } from "@/components/ui/badge.js";
 import { toast } from "@/components/ui/toast.js";
-import { useHardwareStore } from "@/hardware/deviceManager.js";
+import { activeDrawerConsent, useHardwareStore } from "@/hardware/deviceManager.js";
 import { currentTerminalId } from "@/auth/terminalBinding";
 import { usePermissions } from "@/hooks/usePermissions";
 import {
@@ -45,7 +45,7 @@ export function HardwareSettings() {
   const mode = useHardwareStore((s) => s.mode);
   const connected = useHardwareStore((s) => s.connected);
   const usbSupported = useHardwareStore((s) => s.usbSupported);
-  const autoDrawerKick = useHardwareStore((s) => s.autoDrawerKick);
+  const autoDrawerKick = useHardwareStore(s => !!activeDrawerConsent(s));
   const lastError = useHardwareStore((s) => s.lastError);
   const setMode = useHardwareStore((s) => s.setMode);
   const setAutoDrawerKick = useHardwareStore((s) => s.setAutoDrawerKick);
@@ -62,7 +62,7 @@ export function HardwareSettings() {
   const counterId = currentTerminalId();
   const preferredId = counterId ?? getPreferredTerminalId();
   const boundDrawer = paired.find(terminal => terminal.id === counterId);
-  const canAutoOpen = !!boundDrawer && hasPermission("cash_drawer.open");
+  const canAutoOpen = !window.ezposDesktop && !!boundDrawer && hasPermission("cash_drawer.open");
   const autoLabel = bn ? "নগদ বিক্রিতে স্বয়ংক্রিয়ভাবে ড্রয়ার খুলুন" : "Auto-open paired drawer on cash sales";
 
   useEffect(() => {
@@ -167,7 +167,14 @@ export function HardwareSettings() {
           checked={canAutoOpen && autoDrawerKick}
           onCheckedChange={setAutoDrawerKick}
         />
-        <span>{autoLabel}</span>
+        <div>
+          <span>{autoLabel}</span>
+          <p className="text-xs text-muted-foreground">
+            {window.ezposDesktop
+              ? (bn ? "উইন্ডোজ সেটআপে ড্রয়ার নিয়ন্ত্রণ করুন।" : "Manage automatic opening in Windows setup.")
+              : (bn ? "শুধু এই ট্যাব ও কাউন্টারে। রিলোড করলে বন্ধ হবে।" : "Only for this tab and counter. Reloading turns it off.")}
+          </p>
+        </div>
         <Button
           size="sm"
           variant="outline"

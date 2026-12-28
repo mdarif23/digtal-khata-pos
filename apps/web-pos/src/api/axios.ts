@@ -8,6 +8,7 @@ import {
 } from "../auth/sessionStore";
 import {
   bindTerminalScope,
+  clearTerminalScope,
   currentTerminalId,
   persistTerminalBinding,
 } from "../auth/terminalBinding";
@@ -239,6 +240,7 @@ export function clearSession(): void {
   resetMemory();
 }
 function resetMemory(){
+  clearTerminalScope();
   resumeUntil=0;
   accessToken = null;
   activeBusinessId = null;
@@ -596,7 +598,10 @@ api.interceptors.request.use((config) => {
   // A cookie refresh may change the register context. Never replay checkout
   // or printer and drawer commands using the replacement session's headers.
   if (config.method === "post" && /^\/(?:sales(?:\/card-checkout(?:\/.*)?)?|offline\/(?:sync|allocations)|hardware\/(?:print|commands))$/.test(config.url ?? "")) {
-    const write = config as typeof config & { checkoutOwner?: string };
+    const write = config as typeof config & { checkoutOwner?: string; drawerAllowed?: () => boolean };
+    if (write.drawerAllowed && !write.drawerAllowed()) {
+      throw new axios.AxiosError("Automatic drawer opening was disabled.", "ERR_CANCELED", config);
+    }
     const owner = JSON.stringify([sessionUser?.id, activeBusinessId, activeLocationId, currentTerminalId(), baseURL]);
     if (write.checkoutOwner && write.checkoutOwner !== owner) {
       throw new axios.AxiosError("Register changed. Verify the original checkout.", "ERR_CANCELED", config);

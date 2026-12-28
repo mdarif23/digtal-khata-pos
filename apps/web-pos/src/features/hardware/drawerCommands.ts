@@ -7,7 +7,7 @@ import {
 } from "./terminals.api";
 import { onStoreServer } from "../../api/axios";
 import { currentTerminalId } from "../../auth/terminalBinding";
-import { useHardwareStore } from "../../hardware/deviceManager";
+import { activeDrawerConsent, useHardwareStore } from "../../hardware/deviceManager";
 import { getStoredLanguage } from "../../i18n/language";
 import { queueFaultMessage } from "./public/queueFault";
 
@@ -215,13 +215,15 @@ export async function requestDrawerOpen(options: {
       // Installed registers cannot enumerate other terminals. Main reserves
       // the saved sale once and the API checks the live bridge and shift.
       if (window.ezposDesktop) {
-        if (!window.ezposDesktop.autoDrawer || window.ezposDesktop.terminalId !== counter) {
+        if (window.ezposDesktop.autoDrawer !== true || window.ezposDesktop.terminalId !== counter) {
           return { opened: false, via: "none", error: "Check this register’s drawer assignment." };
         }
         return await openDrawerViaTerminal(counter, options.saleId);
       }
+      const consent = activeDrawerConsent();
+      if (!consent) return { opened: false, via: "none" };
       const assigned = (await listPairedTerminals()).find(terminal => terminal.id === counter);
-      if (!assigned || currentTerminalId() !== counter) {
+      if (!assigned || currentTerminalId() !== counter || activeDrawerConsent() !== consent) {
         return { opened: false, via: "none", error: "The assigned drawer is unavailable. Check Hardware settings." };
       }
       return await openDrawerViaTerminal(counter, options.saleId);

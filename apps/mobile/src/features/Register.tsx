@@ -4,6 +4,7 @@ import { ShiftCount } from "./ShiftCount";
 import { PendingSummary } from "./RegisterRecovery";
 import { UpdateNotice } from "./UpdateNotice";
 import { ActivityIndicator, Alert, ScrollView, Text, View } from "react-native";
+import { ProductCamera } from "./register/ProductCamera";
 import { CameraView } from "expo-camera";
 import { basketQuantity, hasTracking } from "../platform/cash";
 import { ui, Button, Field, teal } from "./ui";
@@ -47,42 +48,44 @@ export default function Register(props: RegisterProps) {
       disabled={busy || disabled}
     />
   );
-  const scannerPanel=(onRead:(value:string)=>Promise<void>)=>scanning ? (
-        <>
+  const scannerPanel = (onRead: (value: string) => Promise<void>) => {
+    const fail = () => {
+      stop();
+      setError(t("Use search instead.", "নাম দিয়ে খুঁজুন।"));
+    };
+    const receive = (data: string) => {
+      if (!camera.current || lock.current) return;
+      stop();
+      void run(() => onRead(data));
+    };
+    return scanning ? (
+      <>
+        {page === "tracking" ? (
           <CameraView
             style={{ height: 210 }}
-            onMountError={() => {
-              stop();
-              setError(t("Use search instead.", "নাম দিয়ে খুঁজুন।"));
-            }}
+            onMountError={fail}
             barcodeScannerSettings={{
               barcodeTypes: [
-                "ean13",
-                "ean8",
-                "upc_a",
-                "upc_e",
-                "code128",
-                "code39",
-                "itf14",
-                ...(page==="tracking"?["qr" as const,"datamatrix" as const]:[]),
+                "ean13", "ean8", "upc_a", "upc_e", "code128",
+                "code39", "itf14", "qr", "datamatrix",
               ],
             }}
-            onBarcodeScanned={({ data }) => {
-              if (!camera.current || lock.current) return;
-              stop();
-              void run(() => onRead(data));
-            }}
+            onBarcodeScanned={({ data }) => receive(data)}
           />
-          {button(t("Cancel scan", "স্ক্যান বন্ধ"), stop, true)}
-        </>
-      ) : (
-        <>
-          {button(t("Scan barcode", "বারকোড স্ক্যান"), () => run(scan), true)}
-          <KeyboardScanner bn={bn} busy={busy} target={page === "tracking" ? "tracking" : "product"}
-            onRead={code => void run(() => onRead(code))}
-          />
-        </>
-      );
+        ) : (
+          <ProductCamera bn={bn} enabled={!busy} onCancel={stop} onError={fail} onRead={receive} />
+        )}
+        {page === "tracking" && button(t("Cancel scan", "স্ক্যান বন্ধ"), stop, true)}
+      </>
+    ) : (
+      <>
+        {button(t("Scan barcode", "বারকোড স্ক্যান"), () => run(scan), true)}
+        <KeyboardScanner bn={bn} busy={busy} target={page === "tracking" ? "tracking" : "product"}
+          onRead={code => void run(() => onRead(code))}
+        />
+      </>
+    );
+  };
   const back = button(t("Back", "ফিরুন"), () => go("sell"), true);
   const offerButton = state?.pricing && shift && !api.disconnected ? button(
     t("Bundle offers","বান্ডেল অফার"),()=>run(async()=>{

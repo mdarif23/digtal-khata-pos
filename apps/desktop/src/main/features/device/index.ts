@@ -86,6 +86,34 @@ export class RegisterSession {
     return this.request(this.profile.target.origin, path, body, this.profile.session.accessToken, shift);
   }
 
+  // Only the shift lookup and journal-backed offline operations can retry
+  // here. Sales, printing and drawer commands never enter this path.
+  async sendForCheckout(
+    path: "/sessions/current" | `/auth/device/windows/${"reserve" | "upload" | "recover" | "resolve"}`,
+    body?: unknown,
+    reserving = false,
+  ) {
+    const scope = this.scope;
+    const token = this.profile.session!.accessToken;
+    const verify = () => {
+      const user = this.current;
+      if (scope !== this.scope || !user || user.accessMode !== "full" ||
+          !user.businesses[0]?.permissions.includes("pos.create_sale") ||
+          (reserving && !user.offlineCash)) throw new DeviceAccessDenied();
+    };
+    verify();
+    let response = await this.send(path, body);
+    if (response.status === 401) {
+      // A parallel catalog refresh may already have rotated this token.
+      if (this.refreshing || token === this.profile.session?.accessToken) await this.refresh();
+      verify();
+      response = await this.send(path, body);
+    }
+    if (response.status === 401 || response.status === 403) this.clock.reset();
+    if (response.ok) verify();
+    return response;
+  }
+
   private async request(origin: string, path: string, body?: unknown, token?: string, shift?: number) {
     const target = this.profile.target;
     return fetch(origin + "/api" + path, {
@@ -142,8 +170,16 @@ export class RegisterSession {
 
   async refresh() {
     if (!this.refreshing) this.refreshing = (async () => {
-      await this.client!.refresh();
-      await this.identify();
+      try {
+        await this.client!.refresh();
+        await this.identify();
+      } catch (error) {
+        if (error instanceof DeviceAccessDenied) {
+          this.clock.reset();
+          this.current = undefined;
+        }
+        throw error;
+      }
     })().finally(() => { this.refreshing = undefined; });
     await this.refreshing;
   }

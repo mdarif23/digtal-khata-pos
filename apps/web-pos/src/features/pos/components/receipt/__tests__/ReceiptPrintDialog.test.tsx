@@ -19,8 +19,8 @@ vi.mock("@/features/receipt-settings/public/invoice.js", () => ({ renderInvoiceH
 vi.mock("@/features/hardware/public/terminals.js", () => ({ useTerminals: () => ({ data: [] }) }));
 vi.mock("@/features/hardware/public/drawer.js", () => ({ getPreferredTerminalId: () => null }));
 vi.mock("@/hardware/deviceManager.js", () => {
-  const hardware = { mode: "usb", connected: false, usbSupported: true, autoDrawerKick: false, refresh: vi.fn() };
-  return { useHardwareStore: (select: (state: typeof hardware) => unknown) => select(hardware) };
+  const hardware = { mode: "usb", connected: false, usbSupported: true, refresh: vi.fn() };
+  return { activeDrawerConsent: () => null, useHardwareStore: (select: (state: typeof hardware) => unknown) => select(hardware) };
 });
 
 afterEach(() => {

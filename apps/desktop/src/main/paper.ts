@@ -1,3 +1,4 @@
+import {renderReceipt,spoolReceipt,useReceiptRaster} from "./receiptRaster";
 import {BrowserWindow} from "electron";
 import {readFileSync} from "node:fs";
 import {join} from "node:path";
@@ -70,15 +71,19 @@ type Output = {role:"receipt"; width:58|80; sensor?:ReceiptPaperSensor} | {role:
 async function printPaper(html:string, printer:string|undefined, output:Output) {
   const selection = `Check the selected ${output.role} printer.`;
   if (typeof printer !== "string" || !printer.trim() || /[\x00-\x1f\x7f]/.test(printer)) throw Error(selection);
-  const win=new BrowserWindow({show:false,webPreferences:{sandbox:true,nodeIntegration:false,
+  const raster=output.role==="receipt" && useReceiptRaster(output.width,printer,output.sensor);
+  const win=new BrowserWindow({show:false,...(raster && {frame:false,width:576,useContentSize:true}),webPreferences:{...(raster && {offscreen:true,backgroundThrottling:false}),sandbox:true,nodeIntegration:false,
     contextIsolation:true,webSecurity:true,devTools:false}});
   try {
     win.webContents.setWindowOpenHandler(()=>({action:"deny"}));
     await showPaper(win,html);
-    let pageSize: Electron.Size;
+    let pageSize: Electron.Size | undefined;
+    let bytes:Buffer|undefined;
     if (output.role === "label") {
       await win.webContents.executeJavaScript("document.images[0].decode().then(()=>true)");
       pageSize = {width:50000, height:38000};
+    } else if (raster) {
+      bytes=await renderReceipt(win);
     } else {
       const height=await win.webContents.executeJavaScript("document.body.scrollHeight");
       pageSize = {width:output.width*1000, height:Math.max(60000, Math.ceil(height*25400/96)+4000)};
@@ -87,6 +92,7 @@ async function printPaper(html:string, printer:string|undefined, output:Output) 
     const matches = queues.filter(p=>p.name.toLowerCase()===printer.toLowerCase());
     if (matches.length !== 1 || matches[0].name !== printer) throw Error(selection);
     await checkWindowsQueue(printer,output.role==="receipt" ? output.sensor : undefined);
+    if(bytes) return await spoolReceipt(printer,bytes);
     const uncertain = "Print outcome unknown. Check the printer before making a copy.";
     await new Promise<void>((resolve,reject)=>{
       const timer=setTimeout(()=>reject(Error(uncertain)),30000);
