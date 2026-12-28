@@ -144,7 +144,7 @@ function menus() {
 async function support() {
   const choice=await dialog.showSaveDialog(win,{defaultPath:"ezpos-support.json",filters:[{name:"JSON",extensions:["json"]}]});
   if (!choice.canceled && choice.filePath) writeFileSync(choice.filePath,JSON.stringify({
-    version:app.getVersion(),os:process.platform,architecture:process.arch,storage:"SQLite",...db.summary(),
+    version:app.getVersion(),os:process.platform,architecture:process.arch,storage:"SQLite",...db.summary(),setup:db.setupSummary(),
     screens:screen.getAllDisplays().length, printerConfigured:!!register.info().printer,
     labelPrinterConfigured:!!register.info().labelPrinter},null,2));
 }
@@ -215,7 +215,7 @@ async function start() {
     const ready = await register.ready;
     if (startup.signal.aborted) return;
     if (!ready) throw Error("Check protected storage.");
-    return {...register.info(),version:app.getVersion(),
+    return {...register.info(),...db.setupSummary(),version:app.getVersion(),
       printers:(await win.webContents.getPrintersAsync().catch(()=>[])).map(p=>p.name)};
   });
   handle("support",setup,support);

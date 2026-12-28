@@ -194,3 +194,56 @@ test("drawer timeout, paper failure and reprint leave the original receipt intac
   assert.equal(db.summary().confirmed,1);
   db.close();
 });
+
+test("setup counts offline cash across restarts without changing payment locks",t=>{
+  const file=join(profile(t),"register.sqlite");
+  let db=new Journal(file);
+  try {
+    assert.deepEqual(db.setupSummary(),{pending:0,confirmed:0,reserved:0});
+    db.freeze("a",order,[]);
+    db.sending("a",order.payload);
+    db.confirm("a","sale-0001",reply);
+    db.offlineStorage().execSync(`CREATE TABLE android_slots(op TEXT PRIMARY KEY,scope TEXT,state TEXT,body TEXT);
+      INSERT INTO android_slots VALUES ('1','a','pending','private');`);
+    db.close();
+    db=new Journal(file);
+    assert.deepEqual(db.setupSummary(),{pending:1,confirmed:1,reserved:0});
+    assert.equal(db.summary().pending,0);
+    assert.equal(db.recovery("a").foreignSale,false);
+    db.offlineStorage().execSync(`UPDATE android_slots SET state='ack';
+      INSERT INTO android_slots VALUES ('2','b','ready',''),('3','b','released',''),
+        ('4','b','returning',''),('5','b','request','');`);
+    assert.deepEqual(db.setupSummary(),{pending:3,confirmed:1,reserved:1});
+    db.offlineStorage().execSync("UPDATE android_slots SET state=CASE WHEN op='1' THEN 'confirmed' ELSE 'released' END");
+    assert.deepEqual(db.setupSummary(),{pending:0,confirmed:2,reserved:0});
+    db.freeze("a",{...order,payload:{...order.payload,idempotencyKey:"sale-0002"}},[]);
+    assert.deepEqual(db.setupSummary(),{pending:1,confirmed:2,reserved:0});
+  } finally { db.close(); }
+});
+
+test("setup warns cashiers about an offline payment without exposing its contents",async t=>{
+  const vm=require("node:vm");
+  const script=readFileSync(join(__dirname,"../src/shell/setup.js"),"utf8");
+  const file=join(profile(t),"register.sqlite");
+  const db=new Journal(file);
+  try {
+    const show=async()=>{
+      const fields=new Map();
+      const document={
+        querySelector:()=>({}),querySelectorAll:()=>[],
+        getElementById(id){
+          if(!fields.has(id)) fields.set(id,{selectedOptions:[],toggleAttribute(){}});
+          return fields.get(id);
+        },
+      };
+      const pilot={info:async()=>({...db.setupSummary(),printers:[],version:"test"})};
+      await vm.runInNewContext(script,{document,window:{pilot}});
+      return document.getElementById("queue").textContent;
+    };
+    assert.equal(await show(),"0 pending · 0 saved receipts");
+    db.offlineStorage().execSync("CREATE TABLE android_slots(scope TEXT,state TEXT,body TEXT); INSERT INTO android_slots VALUES ('a','pending','private'),('b','ready','private')");
+    assert.equal(await show(),"1 pending · 0 saved receipts · 1 reserved. Reconnect and check saved payments before taking cash again.");
+    db.offlineStorage().execSync("UPDATE android_slots SET state=CASE WHEN state='ready' THEN 'released' ELSE 'confirmed' END");
+    assert.equal(await show(),"0 pending · 1 saved receipts");
+  } finally { db.close(); }
+});

@@ -90,7 +90,9 @@ $("save").onclick=async()=>{
 };
 pilot.info().then(info=>{
   $("state").textContent="Local storage ready · v"+info.version;
-  $("queue").textContent=info.pending+" pending · "+info.confirmed+" saved receipts";
+  $("queue").textContent=info.pending+" pending · "+info.confirmed+" saved receipts"
+    +(info.reserved ? " · "+info.reserved+" reserved" : "")
+    +(info.pending ? ". Reconnect and check saved payments before taking cash again." : "");
   for (const [field,value] of Object.entries(info.target??{})) {
     form.elements[field].value=value;
     form.elements[field].readOnly=true;
