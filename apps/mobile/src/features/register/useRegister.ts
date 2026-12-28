@@ -1,4 +1,6 @@
 import { useCatalog } from "./useCatalog";
+import { idleCatalog } from "../../platform/stockRefresh";
+import { Rejected } from "../../platform/session/transport";
 import type { BasketPricing, BundleOffer, BasketDiscount } from "@ezpos/pos-core";
 import type { QuickKey } from "../../platform/quickKeys";
 import type { BasketMenu } from "@ezpos/pos-core";
@@ -7,7 +9,7 @@ import type { Slot } from "../../platform/allowances";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Draft } from "../../platform/basketDraft";
 import { waitingOn } from "../RegisterRecovery";
-import { Keyboard, ScrollView, useWindowDimensions } from "react-native";
+import { AppState, Keyboard, ScrollView, useWindowDimensions } from "react-native";
 import { useCameraPermissions } from "expo-camera";
 import { DeviceAccessDenied } from "@ezpos/pos-core";
 import type { Reader, Overview } from "../../platform/client";
@@ -190,6 +192,25 @@ export function useRegister({
         if (waiting) {
           setPending(waiting);
           go("recover");
+        } else if (e instanceof Rejected && e.shortage && (page === "cart" || page === "cash")) {
+          const {variantId, available} = e.shortage;
+          const product = rows.find(row => row.variantId === variantId)?.name ?? t("Item", "পণ্য");
+          setQuote(undefined);
+          go("cart");
+          setError(available === 0
+            ? t(product+" is out of stock. Remove it before payment.", product+" স্টকে নেই। পরিশোধের আগে পণ্যটি সরান।")
+            : t(product+" has "+available+" base units left. Reduce the quantity.", product+" অবশিষ্ট "+available+" বেস ইউনিট। পরিমাণ কমান।"));
+          setStockChecked(undefined);
+          const previous=last.current;
+          if (!previous.scan && !previous.paged) {
+            const fresh=await api.catalog(previous.q,false).catch(()=>undefined);
+            if (fresh && mounted.current && previous===last.current) {
+              setItems(fresh.items);
+              setMore(fresh.more);
+              setStockChecked(Date.now());
+            }
+          }
+          return;
         } else if (api.office.read().pending) {
           go("office");
         } else if (api.stock.read().pending) {
@@ -346,12 +367,35 @@ export function useRegister({
   }
   useEffect(() => {
     if (!outstanding) return;
+    // Keep the retry clock independent of basket activity. Skip a busy tick
+    // instead of postponing recovery for another 15 seconds on every tap.
     const timer = setInterval(() => {
-      if (lock.current) return;
+      if (lock.current || AppState.currentState !== "active") return;
       void sync().catch(() => setSyncMessage("Check local storage."));
     }, 15000);
     return () => clearInterval(timer);
   }, [outstanding, api]);
+  useEffect(() => {
+    if (page !== "sell" || !shift || busy || scanning || rows.length || outstanding ||
+        api.disconnected || !idleCatalog(last.current,text)) return;
+    let active = true, fetching = false;
+    const refresh = async () => {
+      if (fetching || lock.current || AppState.currentState !== "active") return;
+      fetching = true;
+      const request = last.current;
+      try {
+        const fresh = await api.catalog(request.q,false);
+        if (!active || request !== last.current || lock.current) return;
+        setItems(fresh.items);
+        setMore(fresh.more);
+        setStockChecked(Date.now());
+      } catch {
+        if (active && request === last.current) setStockChecked(undefined);
+      } finally { fetching = false; }
+    };
+    const timer=setInterval(refresh,20000);
+    return () => {active=false;clearInterval(timer);};
+  }, [page, shift, busy, scanning, rows.length, outstanding, api, text, last, setItems, setMore, setStockChecked]);
   async function scan() {
     if (!permission?.granted) {
       permissionDialog(true);

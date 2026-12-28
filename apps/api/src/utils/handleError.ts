@@ -7,6 +7,12 @@ export class NotFoundError extends Error {
     this.name = "NotFoundError";
   }
 }
+// Preserve the existing 404 contract for deployed tills and offline replay.
+export class StockShortageError extends NotFoundError {
+  constructor(readonly variantId: number, readonly available: number) {
+    super("Insufficient stock. Review the basket before taking payment.");
+  }
+}
 //2. for missing data or bad logic (HTTP 400)
 export class BadRequestError extends Error {
   constructor(message: string) {

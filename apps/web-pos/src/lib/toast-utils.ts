@@ -5,6 +5,7 @@ interface EntityToastProps<TData, TResult = unknown> {
   apiCall: (data: TData) => Promise<TResult>;
   entityName: string;
   displayName?: string; // Make this optional since we might use the API message
+  errorMessage?: (error: unknown) => string | undefined;
   getSuccessMessage?: (response: TResult) => string; // NEW: Extract message from API
 }
 
@@ -49,6 +50,7 @@ export async function createEntityPromiseToast<TData, TResult = unknown>(
       return `${displayName || entityName} processed successfully!`;
     },
     error: (error) =>
+      props.errorMessage?.(error) ??
       error?.response?.data?.message ??
       error?.message ??
       `Could not process ${entityName}`,

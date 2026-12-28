@@ -5,6 +5,7 @@ import {
   BadRequestError,
   ConflictError,
   NotFoundError,
+  StockShortageError,
 } from "../../utils/handleError.js";
 import type { PgTransaction } from "drizzle-orm/pg-core";
 import type { NodePgQueryResultHKT } from "drizzle-orm/node-postgres";
@@ -163,9 +164,7 @@ export async function validateStock(
       throw new NotFoundError(`Invalid quantity for variant ${variantId}`);
     }
     if (quantity > available + 1e-8 && !opts.allowNegative) {
-      throw new NotFoundError(
-        `Insufficient stock for variant ${variantId}. Available: ${available}`,
-      );
+      throw new StockShortageError(variantId, available);
     }
   }
   for (const id of skip) demandByVariant.delete(id);

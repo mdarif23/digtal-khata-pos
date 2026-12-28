@@ -6,6 +6,7 @@ import {
   ConflictError,
   ForbiddenError,
   NotFoundError,
+  StockShortageError,
   UnauthorizedError,
 } from "./handleError.js";
 
@@ -47,6 +48,12 @@ export function sendSafeError(
     return res
       .status(400)
       .json({ success: false, message: err.message });
+  }
+  if (err instanceof StockShortageError) {
+    return res.status(404).json({
+      success: false, message: err.message, code: "POS_STOCK_SHORTAGE",
+      details: { variantId: err.variantId, available: Math.max(0, err.available) },
+    });
   }
   if (err instanceof NotFoundError) {
     return res

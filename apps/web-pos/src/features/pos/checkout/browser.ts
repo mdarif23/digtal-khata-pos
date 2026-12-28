@@ -33,6 +33,7 @@ export async function preflightOffline(cart: CartType[]) {
 type Services = CheckoutServices<CreateSalePayload, SaleReceiptData, OfflineSaleInput>;
 export function browserCheckout(input: {
   cart: CartType[];
+  errorMessage?: (error: unknown) => string | undefined;
   createSale: SalesStore["createSale"];
   current: () => boolean;
   status: (state: CheckoutStatus) => void;
@@ -55,6 +56,7 @@ export function browserCheckout(input: {
           data: payload,
           apiCall: input.createSale,
           entityName: "Create Sale",
+          ...(input.errorMessage && {errorMessage: input.errorMessage}),
           getSuccessMessage: result => result.data.sale.invoiceNumber + " " + result.message,
         });
         const { sale, receipt } = response.data;
