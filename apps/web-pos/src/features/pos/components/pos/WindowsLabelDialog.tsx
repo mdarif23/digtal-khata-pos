@@ -30,6 +30,9 @@ function choices(products: ProductType[]): LabelItem[] {
 
 function nativeFailure(error: unknown) {
   const message = error instanceof Error ? error.message : "";
+  if (/\bLABEL_OFFLINE\b/.test(message)) return "Label printer offline. Nothing sent. Check power, the USB cable and the Windows queue before retrying.";
+  if (/\bLABEL_UNVERIFIED\b/.test(message)) return "Label printer status unconfirmed. Nothing sent. Check the connection and Windows queue.";
+  if (/\bLABEL_ATTENTION\b/.test(message)) return "Label printer needs attention. Nothing sent. Check the cover, labels and queued jobs.";
   if (/\bPAPER_OUT\b/.test(message)) return "Load the labels, close the cover and check the queue.";
   if (/\bUNAVAILABLE\b/.test(message)) return "Check the assigned label printer, connection and Windows queue.";
   if (/\bBUSY\b/.test(message)) return "The label printer is busy. Check the current job before printing again.";

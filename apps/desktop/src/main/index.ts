@@ -66,6 +66,9 @@ async function output(run:()=>Promise<void>) {
   catch (error) {
     switch (error instanceof Error ? error.message : "") {
       case "Printer is out of paper.": throw new OutputError("PAPER_OUT");
+      case "Label printer offline.": throw new OutputError("LABEL_OFFLINE");
+      case "Label printer needs attention.": throw new OutputError("LABEL_ATTENTION");
+      case "Label printer unavailable.": throw new OutputError("LABEL_UNVERIFIED");
       case "Receipt output busy.": throw new OutputError("BUSY");
       case "Check the selected receipt printer.":
       case "Check the selected label printer.":

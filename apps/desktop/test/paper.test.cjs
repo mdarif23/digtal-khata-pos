@@ -130,6 +130,22 @@ test("50 × 38 mm labels use one fixed page with the original MSB-first black pi
   for(let y=0;y<296;y++) assert.deepEqual(bmp.subarray(start+y*52,start+y*52+49),raster.subarray(y*49,(y+1)*49));
 });
 
+test("RP4xx labels require a fresh zero status byte and never reuse a past success",async()=>{
+  const name="RP4xx Series 200DPI TSPL";
+  const status={Label:0};
+  const f=fixture([name],status);
+  await f.printLabel(bitmap,1,name);
+  for (const [value,warning] of [["offline",/offline/],[null,/unavailable/],["busy",/attention/],[4,/out of paper/]]) {
+    status.Label=value;
+    await assert.rejects(f.printLabel(bitmap,1,name),warning);
+    assert.equal(f.seen.jobs.length,1);
+  }
+  status.Label=0;
+  await f.printLabel(bitmap,1,name);
+  assert.equal(f.seen.jobs.length,2);
+  assert.equal(f.seen.probes.length,6);
+});
+
 test("invalid raster or copy count fails before creating any window", async()=>{
   const {printLabel,seen}=fixture();
   for (const data of [null,"<script>",bitmap+" ",bitmap.slice(0,-2)+"B=",Buffer.alloc(raster.length+1).toString("base64")])
@@ -149,7 +165,8 @@ test("receipts and labels require a unique exact queue and a successful prefligh
     }
     for (const state of ["paper_out","error","offline",""]) {
       const f=fixture(["Office's [counter]"],state);
-      await assert.rejects(submit(f,"Office's [counter]"),state==="paper_out" ? /out of paper/ : /Check printer and paper/);
+      await assert.rejects(submit(f,"Office's [counter]"),state==="paper_out" ? /out of paper/ :
+        role==="receipt" ? /Check printer and paper/ : state==="offline" ? /Label printer offline/ : /Label printer unavailable/);
       assert.equal(f.seen.jobs.length,0);
       assert.equal(f.seen.closed,1);
     }

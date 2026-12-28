@@ -6,7 +6,7 @@ type Job =
   | { action: "receipt"; key: string; requestId: string; copy: boolean }
   | { action: "label"; variantId: number; barcode: string; requestId: string };
 type Reply = { id: number; terminalId: number; type: string; status: string; queue?: string };
-export type Outcome = "accepted" | "blocked" | "uncertain" | "paper_out" | "offline" | "jammed";
+export type Outcome = "accepted" | "blocked" | "uncertain" | "paper_out" | "offline" | "jammed" | "label_offline" | "label_check";
 const routes = { drawer: "drawer_open", receipt: "print_receipt", label: "print_label" };
 
 // The same cashier can return to the same register while an old token
@@ -40,6 +40,10 @@ export function registerHardware(
             row.terminalId !== terminalId || row.type !== routes[job.action]) return "uncertain";
         if (row.status === "completed") return "accepted";
         if (row.status === "failed" || row.status === "expired") {
+          if (job.action === "label" && row.status === "failed") {
+            if (row.queue === "offline") return "label_offline";
+            if (["unknown", "unavailable", "attention", "missing"].includes(row.queue ?? "")) return "label_check";
+          }
           if (row.queue === "paper_out" || row.queue === "offline" || row.queue === "jammed") return row.queue;
           return "blocked";
         }

@@ -91,7 +91,7 @@ async function printPaper(html:string, printer:string|undefined, output:Output) 
     const queues = await win.webContents.getPrintersAsync().catch(()=>[]);
     const matches = queues.filter(p=>p.name.toLowerCase()===printer.toLowerCase());
     if (matches.length !== 1 || matches[0].name !== printer) throw Error(selection);
-    await checkWindowsQueue(printer,output.role==="receipt" ? output.sensor : undefined);
+    await checkWindowsQueue(printer,output.role==="receipt" ? output.sensor : undefined,output.role==="label");
     if(bytes) return await spoolReceipt(printer,bytes);
     const uncertain = "Print outcome unknown. Check the printer before making a copy.";
     await new Promise<void>((resolve,reject)=>{

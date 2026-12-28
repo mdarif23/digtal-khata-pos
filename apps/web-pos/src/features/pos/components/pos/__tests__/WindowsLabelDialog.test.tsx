@@ -48,7 +48,7 @@ it("requires an active variant with a barcode and sends one explicit 50 × 38 jo
   expect(button()).toBeDisabled();
 });
 
-it.each(["PAPER_OUT", "BUSY", "UNAVAILABLE", "UNCERTAIN", "unexpected"])(
+it.each(["LABEL_OFFLINE", "LABEL_ATTENTION", "LABEL_UNVERIFIED", "PAPER_OUT", "BUSY", "UNAVAILABLE", "UNCERTAIN", "unexpected"])(
   "shows safe advice for %s without automatic retries", async code => {
     printLabel.mockRejectedValue(new Error("IPC printLabel failed: " + code + " private details"));
     render(dialog(Date.now()));
@@ -57,7 +57,7 @@ it.each(["PAPER_OUT", "BUSY", "UNAVAILABLE", "UNCERTAIN", "unexpected"])(
     const alert = await screen.findByRole("alert");
     expect(alert).not.toHaveTextContent("private details");
     expect(alert).toHaveTextContent(code === "PAPER_OUT" ? /load the labels/i : code === "BUSY" ? /busy/i
-      : code === "UNAVAILABLE" ? /connection/i : /uncertain/i);
+      : code.startsWith("LABEL_") ? /nothing sent/i : code === "UNAVAILABLE" ? /connection/i : /uncertain/i);
     expect(button()).toBeDisabled();
     expect(printLabel).toHaveBeenCalledTimes(1);
   },

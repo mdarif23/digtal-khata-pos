@@ -59,14 +59,14 @@ export function hasUniqueQueue(names: string[], queue: string) {
 
 // Polling health is cached. Always probe again before a physical action.
 export async function requireReadyQueue(queue: string, deadline: number,
-  enumerate: typeof listSpoolerPrinters, health: typeof printerStates, sensor?: ReceiptPaperSensor) {
+  enumerate: typeof listSpoolerPrinters, health: typeof printerStates, sensor?: ReceiptPaperSensor, labelDispatch = false) {
   if (!(deadline > Date.now())) throw new DrawerKickError("Expired before queue check.", false);
   if (sensor && sensor.queue !== queue) {
     throw new DrawerKickError("Check the assigned paper sensor.", false, "unknown");
   }
   let state: QueueState;
   try {
-    state = hasUniqueQueue(enumerate(), queue) ? (await health(queue, sensor)).get(queue) ?? "unknown" : "missing";
+    state = hasUniqueQueue(enumerate(), queue) ? (await health(queue, sensor, labelDispatch)).get(queue) ?? "unknown" : "missing";
   } catch {
     throw new DrawerKickError("Could not check the Windows print queue.", false, "unavailable");
   }

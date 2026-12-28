@@ -20,7 +20,7 @@ function summary(row: HardwareCommandView) {
   const result = row.result;
   const queue = result && typeof result === "object" && "queue" in result ? result.queue : undefined;
   return { id: row.id, terminalId: row.terminalId, type: row.type, status: row.status,
-    ...(typeof queue === "string" && ["offline","paper_out","jammed","attention","missing","unavailable"].includes(queue) && { queue }) };
+    ...(typeof queue === "string" && ["offline","paper_out","jammed","attention","missing","unavailable","unknown"].includes(queue) && { queue }) };
 }
 
 export async function androidHardware(s: Awaited<ReturnType<typeof till>>, input: unknown) {
