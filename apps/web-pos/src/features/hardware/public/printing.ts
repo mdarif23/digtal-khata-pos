@@ -6,6 +6,9 @@ import { getStoredLanguage } from "@/i18n/language";
 import { queueFaultMessage } from "./queueFault";
 import type { HardwareCommand } from "../terminals.api";
 
+// A matching failed command with a known queue fault stopped before dispatch.
+export class LabelPreflightError extends Error {}
+
 export type PrintRoute = "browser" | "receipt" | "label" | "both";
 export const printSettingsEvent = "ezpos:print-settings";
 
@@ -112,6 +115,16 @@ export async function sendPrintJob(job: Job, expectedTerminal = currentTerminalI
     if (command.status === "failed") {
       const fault = queueFaultMessage(command.result?.queue);
       if (fault) {
+        if (!receipt) {
+          const offline = command.result?.queue === "offline";
+          const reason = offline
+            ? (bn ? "লেবেল প্রিন্টার অফলাইন। পাওয়ার ও ইউএসবি সংযোগ দেখুন।"
+                  : "Label printer offline. Check power and the USB cable.")
+            : fault;
+          throw new LabelPreflightError(reason + (bn
+            ? " এই লেবেল পাঠানো হয়নি। উইন্ডোজ কিউ দেখে আবার চেষ্টা করুন।"
+            : " This label was not sent. Check the Windows queue before retrying."));
+        }
         if (receipt && command.result?.queue === "paper_out") {
           // Keep the original fault visible even if browser storage is full.
           try { setPaperPaused(expectedTerminal, true); } catch { /* show the paper warning below */ }

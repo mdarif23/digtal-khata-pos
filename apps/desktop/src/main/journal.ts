@@ -234,6 +234,21 @@ export class Journal {
       .run(requestId,scope,saleId);
     if (row.changes!==1) throw Error("Inspect the drawer and original command. Do not retry.");
   }
+  // Setup is shown before a cashier is known. Include every profile scope
+  // without changing the operation-only counters used for payment locks.
+  setupSummary() {
+    const operations=this.summary();
+    const counters={ pending:Number(operations.pending), confirmed:Number(operations.confirmed), reserved:0 };
+    if (!this.hasOffline()) return counters;
+    const rows=this.db.prepare("SELECT state,COUNT(*) AS n FROM android_slots GROUP BY state").all();
+    for (const row of rows) {
+      const count=Number(row.n);
+      if (row.state==="ready") counters.reserved+=count;
+      else if (row.state==="confirmed") counters.confirmed+=count;
+      else if (row.state!=="released") counters.pending+=count;
+    }
+    return counters;
+  }
   summary() {
     return this.db.prepare(`SELECT count(*) AS recorded,
       count(*) FILTER(WHERE state IN ('pending','sent')) AS pending,

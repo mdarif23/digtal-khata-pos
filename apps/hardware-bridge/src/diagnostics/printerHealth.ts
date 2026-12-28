@@ -3,13 +3,13 @@ import { join } from "node:path";
 import { queueCheck, type QueueState, type ReceiptPaperSensor } from "@ezpos/windows-printer";
 export { classifyPrinter, classifyQueue, rollState, type QueueState } from "@ezpos/windows-printer";
 
-export async function printerStates(queue?: string, sensor?: ReceiptPaperSensor): Promise<Map<string, QueueState>> {
-  const check = queueCheck(queue, sensor);
+export async function printerStates(queue?: string, sensor?: ReceiptPaperSensor, labelDispatch = false): Promise<Map<string, QueueState>> {
+  const check = queueCheck(queue, sensor, labelDispatch);
   if (!check || process.platform !== "win32" || !process.env.SystemRoot) return new Map();
   const program = join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   return new Promise(resolve => {
     execFile(program, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(check.script, "utf16le").toString("base64")],
-      { windowsHide: true, timeout: 5000, maxBuffer: 131072, encoding: "utf8", env: { ...process.env, ...check.env } },
+      { windowsHide: true, timeout: check.timeoutMs, maxBuffer: 131072, encoding: "utf8", env: { ...process.env, ...check.env } },
       (error, stdout) => resolve(error ? new Map() : check.read(stdout)));
   });
 }

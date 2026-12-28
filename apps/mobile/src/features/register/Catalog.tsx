@@ -39,9 +39,14 @@ export function Catalog({ model, button, scannerPanel }: ScanView) {
       {text.trim() && !scanning ? button(t("Check barcode","বারকোড যাচাই"),()=>run(()=>search(text,true)),true) : null}
       {scannerPanel(async data=>{ setText(data); await search(data,true); })}
       {rows.length >= 100 ? <Text style={ui.detail}>{t("Basket limit · 100 lines", "ঝুড়ির সীমা · ১০০টি লাইন")}</Text> : null}
-      {items.map((v) => (
+      {!scanning && items.map((v) => v.scan && text !== last.current.q ? null : (
         <View key={v.id} style={ui.card}>
           <Text style={ui.heading}>{v.name}</Text>
+          {v.scan && (
+            <Text style={ui.detail}>
+              {t("Check against the label", "লেবেলের সাথে মিলিয়ে নিন")} · {last.current.q}
+            </Text>
+          )}
           <Text style={ui.detail}>
             {v.sku || v.barcode || "#" + v.id} · {summary.currency}{" "}
             {money(v.price)} / {v.unit}

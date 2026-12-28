@@ -1,4 +1,6 @@
 import { http, HttpResponse } from "msw";
+import { useHardwareStore } from "../hardware/deviceManager";
+import { createDrawerCommandApi } from "../features/hardware/terminals.api";
 import { afterEach, expect, it, vi } from "vitest";
 import { useSessionStore } from "../auth/sessionStore.js";
 import { persistTerminalBinding } from "../auth/terminalBinding.js";
@@ -20,6 +22,36 @@ afterEach(() => {
   localStorage.clear();
   vi.restoreAllMocks();
   vi.clearAllMocks();
+});
+
+it.each([true, false])("rechecks drawer consent on a 401 retry (revoked %s)", async revoked => {
+  let rotations = 0;
+  const requests: string[] = [];
+  persistTerminalBinding(7, 8, 10);
+  server.use(
+    http.post("*/api/auth/refresh", () => {
+      if (++rotations === 2 && revoked) useHardwareStore.getState().setAutoDrawerKick(false);
+      return HttpResponse.json({ accessToken: "token-" + rotations });
+    }),
+    http.get("*/api/auth/me", () => HttpResponse.json({ user: { id: 7 }, businesses: [{ businessId: 8 }] })),
+    http.get("*/api/accessible-locations", () => HttpResponse.json({data:[{ id:9, isDefault:true }]})),
+    http.post("*/api/hardware/commands", async ({request}) => {
+      requests.push(await request.text());
+      return HttpResponse.json({ data: { id: 3 } }, { status: requests.length === 1 ? 401 : 201 });
+    }),
+    http.all("*", () => HttpResponse.error()),
+  );
+  await bootstrapSession();
+  useHardwareStore.getState().setAutoDrawerKick(true);
+  const result = createDrawerCommandApi(10, 42, undefined, "same-request");
+  if (revoked) {
+    await expect(result).rejects.toMatchObject({ code: "ERR_CANCELED" });
+    expect(requests).toHaveLength(1);
+  } else {
+    await expect(result).resolves.toMatchObject({id:3});
+    expect(requests).toEqual([requests[0], requests[0]]);
+  }
+  expect(rotations).toBe(2);
 });
 
 for (const path of ["/hardware/commands", "/hardware/print"]) {

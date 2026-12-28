@@ -22,7 +22,7 @@ import { printLabelHtml, renderLabelPagesHtml, withPageSize } from "../labelRend
 import { downloadLabelsPdf } from "../labelPdf.js";
 import { logPrintJobApi } from "../barcode.api.js";
 import { labelBitmap } from "../labelBitmap.js";
-import { sendPrintJob, usesLabelPrinter } from "@/features/hardware/public/printing";
+import { LabelPreflightError, sendPrintJob, usesLabelPrinter } from "@/features/hardware/public/printing";
 import { currentTerminalId } from "@/auth/terminalBinding";
 
 interface PrintDialogProps {
@@ -46,6 +46,7 @@ interface PrintDialogProps {
 export function BarcodePrintDialog(props: PrintDialogProps) {
   const [busy, setBusy] = useState<"print" | "pdf" | null>(null);
   const bridge = usesLabelPrinter();
+  const [warning, setWarning] = useState("");
 
   async function buildHtml(): Promise<{ html: string; width: number; height: number; count: number } | null> {
     if (props.items.length === 0) {
@@ -70,6 +71,7 @@ export function BarcodePrintDialog(props: PrintDialogProps) {
 
   async function onPrint() {
     setBusy("print");
+    setWarning("");
     try {
       if (bridge) {
         const terminal = currentTerminalId();
@@ -88,6 +90,13 @@ export function BarcodePrintDialog(props: PrintDialogProps) {
             completed++;
           }
         } catch (error) {
+          if (error instanceof LabelPreflightError) {
+            const prior = completed > 0
+              ? ` Windows accepted ${completed} of ${images.length} jobs. Check those labels before printing only the missing ones.`
+              : "";
+            setWarning(error.message + prior);
+            return;
+          }
           throw new Error(
             `Windows acknowledged ${completed} of ${images.length} label jobs. ` +
             "Queued labels may print when the printer reconnects. " +
@@ -154,7 +163,10 @@ export function BarcodePrintDialog(props: PrintDialogProps) {
   }
 
   return (
-    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
+    <Dialog open={props.open} onOpenChange={open => {
+      if (!open) setWarning("");
+      props.onOpenChange(open);
+    }}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Print labels</DialogTitle>
@@ -164,8 +176,9 @@ export function BarcodePrintDialog(props: PrintDialogProps) {
               "Use 100% scale (Actual size) for scannable barcodes."}
           </DialogDescription>
         </DialogHeader>
+        {warning && <p role="alert" className="text-sm font-medium text-destructive">{warning}</p>}
         <DialogFooter className="gap-2">
-          <Button variant="outline" onClick={() => props.onOpenChange(false)}>
+          <Button variant="outline" onClick={() => { setWarning(""); props.onOpenChange(false); }}>
             Cancel
           </Button>
           <Button variant="outline" disabled={busy !== null} onClick={() => void onPdf()}>
@@ -173,7 +186,7 @@ export function BarcodePrintDialog(props: PrintDialogProps) {
           </Button>
           <PermissionButton
             permission="products.print_labels"
-            disabled={busy !== null}
+            disabled={busy !== null || !!warning}
             onClick={() => void onPrint()}
           >
             {busy === "print" ? <Spinner className="size-4" /> : null} Print labels

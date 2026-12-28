@@ -30,9 +30,10 @@ export function offlineOperation(db: Journal, session: RegisterSession, raw: unk
   if (command.action === "list") return { items: ledger.list() };
 
   async function call<T>(path: string, body: unknown): Promise<T> {
-    const response = await session.send("/auth/device/windows/" + path, body);
+    if (path !== "reserve" && path !== "recover" && path !== "upload" && path !== "resolve")
+      throw Error("Unknown offline cash operation.");
+    const response = await session.sendForCheckout(`/auth/device/windows/${path}`, body, path === "reserve");
     if (!response.ok) {
-      if (response.status === 401 || response.status === 403) session.clock.reset();
       if ([400, 403, 409, 422].includes(response.status)) throw new OfflineRejection();
       throw Error("Reconnect and sync.");
     }
@@ -49,7 +50,7 @@ export function offlineOperation(db: Journal, session: RegisterSession, raw: unk
 
     if (command.action === "reserve") {
       if (!session.identity?.offlineCash) throw Error("New reservations paused.");
-      const response = await session.send("/sessions/current");
+      const response = await session.sendForCheckout("/sessions/current", undefined, true);
       if (!response.ok) throw Error("Check the shift.");
       const shift = (await response.json()).data;
       if (shift?.status !== "open" || shift.terminalId !== snapshot.terminalId || shift.locationId !== snapshot.locationId)
@@ -63,7 +64,7 @@ export function offlineOperation(db: Journal, session: RegisterSession, raw: unk
         const ticket = await call<cash.Ticket>("reserve", request);
         if (ticket.key !== request.key) throw Error("Check the original reservation.");
         ledger.accept(ticket);
-        session.clock.anchor(start, ticket.verified, snapshot.expiresAt);
+        session.clock.anchor(start, ticket.verified, session.snapshot.expiresAt);
       } catch (error) {
         if (error instanceof OfflineRejection) ledger.rejectRequest(request.key);
         throw error;

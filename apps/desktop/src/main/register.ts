@@ -100,7 +100,7 @@ export class Register {
     this.busy = true;
     try {
       await freezePayment(this.db, this, this.session.snapshot, this.identity!, record, cart, () =>
-        this.session.send("/sessions/current"));
+        this.session.sendForCheckout("/sessions/current"));
     } finally { this.busy = false; }
   }
   async api(req: Request, url: URL) {

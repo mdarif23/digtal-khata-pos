@@ -40,7 +40,7 @@ export function printAdapter(config: BridgeConfig, command: BridgeCommand,
     printer: { name: queue, kind: "spooler", printerName: queue },
     async kick(deadline = 0) {
       const sensor = command.type === "print_receipt" ? config.receiptPaperSensor : undefined;
-      await requireReadyQueue(queue, deadline, enumerate, health, sensor);
+      await requireReadyQueue(queue, deadline, enumerate, health, sensor, command.type === "print_label");
       const sent = spool(queue, "ezPos " + command.type + " #" + command.id, bytes, deadline);
       return { sent, detail: { adapter: "spooler", route: command.type, copies: command.print!.copies,
         note: sent ? "Accepted by the Windows queue. Check physical output."

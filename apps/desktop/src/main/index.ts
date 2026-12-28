@@ -66,6 +66,9 @@ async function output(run:()=>Promise<void>) {
   catch (error) {
     switch (error instanceof Error ? error.message : "") {
       case "Printer is out of paper.": throw new OutputError("PAPER_OUT");
+      case "Label printer offline.": throw new OutputError("LABEL_OFFLINE");
+      case "Label printer needs attention.": throw new OutputError("LABEL_ATTENTION");
+      case "Label printer unavailable.": throw new OutputError("LABEL_UNVERIFIED");
       case "Receipt output busy.": throw new OutputError("BUSY");
       case "Check the selected receipt printer.":
       case "Check the selected label printer.":
@@ -144,7 +147,7 @@ function menus() {
 async function support() {
   const choice=await dialog.showSaveDialog(win,{defaultPath:"ezpos-support.json",filters:[{name:"JSON",extensions:["json"]}]});
   if (!choice.canceled && choice.filePath) writeFileSync(choice.filePath,JSON.stringify({
-    version:app.getVersion(),os:process.platform,architecture:process.arch,storage:"SQLite",...db.summary(),
+    version:app.getVersion(),os:process.platform,architecture:process.arch,storage:"SQLite",...db.summary(),setup:db.setupSummary(),
     screens:screen.getAllDisplays().length, printerConfigured:!!register.info().printer,
     labelPrinterConfigured:!!register.info().labelPrinter},null,2));
 }
@@ -215,7 +218,7 @@ async function start() {
     const ready = await register.ready;
     if (startup.signal.aborted) return;
     if (!ready) throw Error("Check protected storage.");
-    return {...register.info(),version:app.getVersion(),
+    return {...register.info(),...db.setupSummary(),version:app.getVersion(),
       printers:(await win.webContents.getPrintersAsync().catch(()=>[])).map(p=>p.name)};
   });
   handle("support",setup,support);

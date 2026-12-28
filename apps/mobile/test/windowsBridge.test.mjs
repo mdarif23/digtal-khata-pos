@@ -20,6 +20,18 @@ function mock(replies, current = () => true, saved = () => [receipt]) {
   return { calls, hardware };
 }
 
+test("label faults are distinct from ambiguous outcomes and do not trigger a retry", async () => {
+  for (const [status, queue, expected] of [
+    ["failed", "offline", "label_offline"], ["failed", "unknown", "label_check"],
+    ["failed", "attention", "label_check"], ["failed", "unavailable", "label_check"],
+    ["unknown_outcome", "offline", "uncertain"],
+  ]) {
+    const { calls, hardware } = mock([{ ...result, type: "print_label", status, queue }]);
+    assert.equal(await hardware.label(product), expected);
+    assert.equal(calls.length, 1);
+  }
+});
+
 test("one drawer request, read-only polls and a matching acknowledgement", async () => {
   const { calls, hardware } = mock([{ ...result, status: "pending" }, { ...result, status: "executing" }, result]);
   assert.equal(await hardware.drawer(receipt), "accepted");
