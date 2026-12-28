@@ -11,7 +11,7 @@ export function useCatalog(
   const [items, setItems] = useState<Variant[]>([]);
   const [more, setMore] = useState(false);
   const [text, setText] = useState("");
-  const last = useRef({ q: "", scan: false });
+  const last = useRef({ q: "", scan: false, paged: false });
   async function search(q: string, scan = false, after = 0) {
     if (!after) {
       setStockChecked(undefined);
@@ -21,7 +21,7 @@ export function useCatalog(
     const result = await api.catalog(q, scan, after);
     if(scan && result.items.length && (result.more || result.items.length!==1 || !scannedUnit(result.items[0])))
       throw Error(t("Check the barcode and unit.","বারকোড ও একক যাচাই করুন।"));
-    last.current = { q, scan };
+    last.current = { q, scan, paged: !!after };
     if (!after) setStockChecked(Date.now());
     setMore(result.more);
     setItems((old) => (after ? [...old, ...result.items] : result.items));

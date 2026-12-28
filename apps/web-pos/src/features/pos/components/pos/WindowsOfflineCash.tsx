@@ -21,6 +21,7 @@ export function WindowsOfflineCash({online,blocked,adjusted,reset,refresh}:{
   const [selected,pick]=useState("");
   const [cash,tender]=useState("");
   const running=useRef(false);
+  const failures=useRef(0);
   const api=window.ezposDesktop!.offlineCash;
   const pending=slots.filter(s=>s.state!=="ready" && s.state!=="confirmed");
   const run=useCallback(async(action:string,params:object={})=>{
@@ -31,12 +32,14 @@ export function WindowsOfflineCash({online,blocked,adjusted,reset,refresh}:{
     try {
       const next=await api({action,...params});
       set(next);
+      if(action!=="list") failures.current=0;
       if(action==="sell" || action==="reserve" || action==="return"){
         pick(""); tender("");
         if(action==="reserve") reset();
       }
       if(action==="sync" || action==="reserve")refresh();
     } catch {
+      if(action==="sync") failures.current=Math.min(3,failures.current+1);
       warn("Check the reservation, shift and connection. Sync before retrying. Keep any saved receipt.");
       try {set(await api({action:"list"}));} catch {warn("Cannot read local receipts. Stop checkout and verify storage.");}
     } finally {running.current=false;wait(false);}
@@ -44,6 +47,21 @@ export function WindowsOfflineCash({online,blocked,adjusted,reset,refresh}:{
   const current=useRef(run);
   current.current=run;
   useEffect(()=>{void current.current(online?"sync":"list");},[online]);
+  // A USB link or local server can recover without a browser online event.
+  // Reconcile saved operations only. Never synthesize a new cash command.
+  const canRetry=online && pending.length>0 && !blocked && !selected && !cart.length && !busy;
+  useEffect(()=>{
+    if(!canRetry)return;
+    const resume=()=>{
+      if(document.visibilityState==="visible" && !running.current) void current.current("sync");
+    };
+    const timer=window.setTimeout(resume,Math.min(60000,10000*2**failures.current));
+    document.addEventListener("visibilitychange",resume);
+    return ()=>{
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange",resume);
+    };
+  },[canRetry,slots]);
   const eligible=online && !adjusted && !!cart.length && cart.length<=50 &&
     !cart.some(i=>i.uomConversionId || i.priceOverride || i.batchId || i.serialNumbers?.length ||
       i.markdownId || i.discount?.value || !Number.isInteger(i.quantity));

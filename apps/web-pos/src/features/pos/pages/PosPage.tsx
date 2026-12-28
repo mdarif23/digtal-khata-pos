@@ -13,6 +13,8 @@ import { ThemeToggle } from "@/components/layout/ThemeToggle";
 import { ProductList } from "@/features/pos/components/pos/ProductList.js";
 import { BundleCards } from "@/features/pos/components/pos/BundleCards.js";
 import { WindowsOfflineCash } from "../components/pos/WindowsOfflineCash.js";
+import { shortageMessage } from "../checkout/stockConflict.js";
+import { refreshStockAfterTransaction } from "../stores/useSalesStore.js";
 import { WindowsBasketEditor } from "../components/pos/WindowsBasketEditor.js";
 import { SpeedKeyGrid } from "@/features/pos/speedKeys/SpeedKeyGrid";
 import { CartHeader } from "@/features/pos/components/pos/CartHeader.js";
@@ -95,7 +97,8 @@ type ClearanceHandoff = { businessId: number; locationId: number; variantId: num
 type DiscountApproval = { token: string; reason: string };
 
 function Pos() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const bn = i18n?.language?.startsWith("bn") ?? false;
   const { hasPermission } = usePermissions();
   const [marginApproval, setMarginApproval] = useState<{
     reviewKey: string;
@@ -275,6 +278,14 @@ function Pos() {
     },
   });
   const [isPaymentDialogOpen, setIsPaymentDialogOpen] = useState(false);
+  const [shortage, setShortage] = useState<{cart: typeof cart; scope: string; message: string}>();
+  const conflict = shortage?.scope === recoveryScope && shortage?.cart === cart ? shortage : undefined;
+  useEffect(() => {
+    if (!shortage || conflict) return;
+    setShortage(undefined);
+    // Cart edits restore local quantities. Replace them with the authoritative count.
+    if (shortage.scope === recoveryScope) void refreshStockAfterTransaction();
+  }, [shortage, conflict, recoveryScope]);
   const pendingScan = useRef<(() => boolean) | null>(null);
 
   // F5 belongs to the cart's customer input. F6 and F7 use the page's checkout state.
@@ -302,6 +313,7 @@ function Pos() {
   async function togglePayment(next: React.SetStateAction<boolean>) {
     const open = typeof next === "function" ? next(isPaymentDialogOpen) : next;
     if (!open) return setIsPaymentDialogOpen(false);
+    if (conflict) { toast.add({ type: "warning", title: conflict.message }); return; }
     if (storageBlocked || cardCheckoutId || pendingCheckout || checkoutInFlight.current) return;
     if (!cartReadyForPayment()) return;
     if (window.ezposDesktop) {
@@ -464,7 +476,7 @@ function Pos() {
   async function onSubmit(
     ...args: Parameters<typeof submitCheckout>
   ) {
-    if (checkoutInFlight.current || storageBlocked) return;
+    if (checkoutInFlight.current || storageBlocked || conflict) return;
     checkoutInFlight.current = true;
     try {
       const started = await withSender(recoveryScope, async () => {
@@ -698,6 +710,14 @@ function Pos() {
       if (rejectedCheckout(status, false)) {
         if (checkoutMode() !== "shared") await writeCheckout(record, "rejected");
         setCheckoutStatus("rejected");
+        const message = shortageMessage(error, cart, bn);
+        if (message && session().scope === recoveryScope) {
+          setIsPaymentDialogOpen(false);
+          setShortage({cart, scope: recoveryScope, message});
+          void refreshStockAfterTransaction();
+          totals.retryQuote?.();
+          return;
+        }
         if (requestDiscountApproval(error)) return;
         if (creditApproval.requestApproval(error, "customer credit exception", (token) => {
           void onSubmit(data, false, pricingApprovalToken, discountApproval, token);
@@ -740,8 +760,30 @@ function Pos() {
 
   const [tradeRequest,requestTrade]=useState(0);
   const [counterOpen,setCounterOpen]=useState(false);
+  // Realtime is unavailable on Windows. Also cover a missed web event.
+  useEffect(() => {
+    if (!online || cart.length || pendingCheckout || storageBlocked || counterOpen ||
+        isPaymentDialogOpen || isSuccessDialogOpen || cardCheckoutId || refreshingStock) return;
+    const refresh = () => {
+      const key = productKeys.catalog();
+      if (document.visibilityState !== "visible" || checkoutInFlight.current ||
+          useCartStore.getState().cart.length || session().scope !== recoveryScope ||
+          queryClient.isFetching({queryKey: key})) return;
+      void queryClient.invalidateQueries({queryKey: key, type: "active"});
+    };
+    const timer = window.setInterval(refresh, 20000);
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("online", refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("online", refresh);
+    };
+  }, [online, cart.length, pendingCheckout, storageBlocked, counterOpen, isPaymentDialogOpen,
+      isSuccessDialogOpen, cardCheckoutId, refreshingStock, recoveryScope]);
   const getWorkflow = (counter=false)=>browserCheckout({
     cart, createSale,
+    errorMessage: error => shortageMessage(error, cart, bn),
     current: () => (counter?cart.length===0:totals.quoteCurrent !== false) && cart === useCartStore.getState().cart,
     status(state) {
       setCheckoutStatus(state);
@@ -972,6 +1014,9 @@ function Pos() {
           <Card className="flex min-h-0 flex-1 flex-col gap-0 overflow-hidden py-0 shadow-sm [--card-spacing:--spacing(2)]">
             <CardHeader className="shrink-0 border-b bg-muted/20 px-3 py-2">
               <CartHeader form={form} cartItemCount={cart.length} />
+              {conflict && <p role="alert" className="rounded-md border border-amber-500 bg-amber-50 p-2 text-sm text-amber-950">
+                {conflict.message} {bn ? "বিক্রয়টি সংরক্ষিত হয়নি।" : "Sale not recorded."}
+              </p>}
               {window.ezposDesktop?.customerLookup && online && !cardCheckoutId && !isPaymentDialogOpen && !pendingCheckout &&
                 <WindowsCustomer add={addBuyAgain}/>}
               {!window.ezposDesktop && <PosCustomerAssistant online={online && !cardCheckoutId && !isPaymentDialogOpen} add={addBuyAgain} />}
@@ -1021,6 +1066,7 @@ function Pos() {
               </div>
               <div className="shrink-0 border-t bg-background px-3 py-2">
                 <CartCalculation
+                  stockBlocked={!!conflict}
                   isPaymentDialogOpen={isPaymentDialogOpen}
                   setIsPaymentDialogOpen={togglePayment}
                   onMorePayments={window.ezposDesktop?.advanced && window.ezposDesktop.tradeTools ? ()=>{

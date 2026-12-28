@@ -365,7 +365,11 @@ describe("Phase 13 internal pilot", { skip: !requested, concurrency: 1 }, () => 
     const previous = env.windowsPilot;
     t.after(() => { Object.assign(env, { windowsPilot: previous }); });
     Object.assign(env, { windowsPilot: true });
-    const phoneTill = await phone("Three registers", 4);
+    // Extra rounds are opt-in so the normal CI drill stays small.
+    const rounds = Number(process.env.EZPOS_REGISTER_STRESS_ROUNDS ?? 0);
+    assert.ok(Number.isInteger(rounds) && rounds >= 0 && rounds <= 100);
+    const units = 4 + 3 * rounds;
+    const phoneTill = await phone("Three registers", units);
     const { ok, api, businessId, locationId, variantId, stock, call, basket, shiftId } = phoneTill;
     const role = (await sql.query("SELECT id FROM roles WHERE business_id=$1 AND slug='cashier'", [businessId])).rows[0].id;
     async function counter(platform: "windows" | "web") {
@@ -411,6 +415,25 @@ describe("Phase 13 internal pilot", { skip: !requested, concurrency: 1 }, () => 
     assert.equal(winRetry.data.sale.id, win.data.sale.id);
     assert.equal(webRetry.data.sale.id, browser.data.sale.id);
     await call("resolve", { key: basket.key, saleId: receipt.saleId });
+    for (let i = 0; i < rounds; i++) {
+      const q = await call("quote", {
+        shiftId, customerId: null, items: [{ variantId, quantity: 1, uomConversionId: null }],
+      });
+      const pay = () => phoneTill.request("pay", { value: q.value, signature: q.signature, cash: 100 });
+      const pc = windows.checkout(), webPos = web.checkout();
+      const batch = () => Promise.all([pay(), pc(), webPos()]);
+      const first = await batch();
+      const replay = await batch();
+      for (const result of [...first, ...replay])
+        assert.ok([200,201].includes(result.status), "Round " + i + " returned " + result.status + " " + result.data.code);
+      const ids = (results: typeof first) => results.map((reply, idx) =>
+        idx === 0 ? reply.data.invoice : reply.data.sale.invoiceNumber);
+      const original = ids(first);
+      assert.ok(original.every(id => typeof id === "string" && id.length > 0));
+      assert.equal(new Set(original).size, 3);
+      assert.deepEqual(ids(replay), original);
+      assert.deepEqual(await stock(), { units: units - 3 * (i + 2), reserved: 0 });
+    }
     assert.deepEqual(await stock(), { units: 1, reserved: 0 });
     const quote = await call("quote", {
       shiftId, customerId: null, items: [{ variantId, quantity: 1, uomConversionId: null }],
@@ -428,9 +451,11 @@ describe("Phase 13 internal pilot", { skip: !requested, concurrency: 1 }, () => 
       assert.ok([404, 409].includes(result.status),
         ["Android", "Windows", "web"][i] + " HTTP " + result.status + " " + result.data.message);
       assert.match(result.data.message, /insufficient stock/i);
+      assert.equal(result.data.code, "POS_STOCK_SHORTAGE");
+      assert.deepEqual(result.data.details, {variantId,available:0});
     }
     assert.deepEqual(await stock(), { units: 0, reserved: 0 });
-    const counts = accepted.map(won => won ? 200 : 100);
+    const counts = accepted.map(won => 100 * (rounds + (won ? 2 : 1)));
     await call("close", { shiftId, counted: counts[0], key: randomUUID() });
     await windows.close(counts[1]!);
     await web.close(counts[2]!);
@@ -444,7 +469,8 @@ describe("Phase 13 internal pilot", { skip: !requested, concurrency: 1 }, () => 
       JOIN register_sessions r ON r.id=t.session_id AND r.terminal_id=s.terminal_id AND r.status='closed' AND r.difference=0
       JOIN inventory_movements m ON m.reference_id=s.id AND m.reference_type='sale'
       WHERE s.business_id=$1 AND s.due_amount=0`, [businessId]);
-    assert.deepEqual(rows[0], {lines:4, invoices:4, terminals:3, paid:400, cash:400, units:4, balanced:3});
+    assert.deepEqual(rows[0], {lines:units, invoices:units, terminals:3, paid:100*units, cash:100*units, units, balanced:3});
+    if (rounds) t.diagnostic(JSON.stringify({rounds, ...rows[0], lastUnitWinners: accepted.filter(Boolean).length}));
   });
 
   it("phone only: disconnect, preserve a cash basket, recover after a write pause and close", async (t) => {

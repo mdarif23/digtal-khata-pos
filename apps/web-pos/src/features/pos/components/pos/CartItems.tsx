@@ -628,6 +628,7 @@ function CartItemRow({ item, quotedPrice }: { item: CartItem; quotedPrice?: NonN
 // `totals` comes from PosPage (which owns the single useCartTotals instance
 // shared with the customer-facing display push).
 export function CartCalculation({
+  stockBlocked = false,
   form,
   isPaymentDialogOpen,
   setIsPaymentDialogOpen,
@@ -636,6 +637,7 @@ export function CartCalculation({
   onVerifiedCard,
   onVerifiedBanglaQr,
 }: ShowCustomerInfoProps & {
+  stockBlocked?: boolean;
   totals: CartTotalsView;
   onMorePayments?: (() => void) | undefined;
   onVerifiedCard?: (() => void) | undefined;
@@ -702,7 +704,7 @@ export function CartCalculation({
             </div>
           </details>
         )}
-        <div className="col-span-12">
+        <fieldset disabled={stockBlocked} className="col-span-12 min-w-0">
           {/* payment charges the authoritative quote total — it already
               includes the coupon discount and the inclusive/exclusive tax
               split; deriving it from afterDiscount + vat double-counts */}
@@ -720,7 +722,7 @@ export function CartCalculation({
             onVerifiedCard={onVerifiedCard}
             onVerifiedBanglaQr={onVerifiedBanglaQr}
           />
-        </div>
+        </fieldset>
       </div>
     </div>
   );
