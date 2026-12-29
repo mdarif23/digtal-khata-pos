@@ -31,6 +31,58 @@ function registerFixture(dir) {
   return require(outfile).Register;
 }
 
+test("a customer register can pair different shops without allowing a server switch", async t => {
+  const root = mkdtempSync(join(tmpdir(), "ezpos-customer-"));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+  const Register = registerFixture(root);
+  const service = "https://api.shop.test";
+  const observed = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    const { origin, pathname } = new URL(url);
+    assert.equal(origin, service);
+    assert.equal(options.redirect, "error");
+    observed.push(pathname);
+    if (pathname === "/api/store/profile") return Response.json({ windowsPilot: true });
+    const data = value => Response.json({ data: value });
+    const permissions = ["pos.create_sale"];
+    if (pathname === "/api/auth/device/login") {
+      const { businessId, locationId, terminalId, installationId } = JSON.parse(options.body);
+      const issuedAt = Date.now();
+      return data({
+        sessionId: businessId, accessToken: "test-access", refreshToken: "test-refresh",
+        snapshot: { businessId, locationId, terminalId, installationId, platform: "windows",
+          userId: businessId, destination: "cloud", issuedAt, expiresAt: issuedAt + 60000,
+          accessMode: "full", canSell: false, permissions },
+      });
+    }
+    assert.equal(pathname, "/api/auth/device/register");
+    const headers = new Headers(options.headers);
+    const businessId = Number(headers.get("X-Business-Id"));
+    return data({ user: { id: businessId }, location: { id: businessId + 1 }, terminalId: businessId + 2,
+      accessMode: "full", businesses: [{ businessId, permissions }] });
+  });
+  for (const businessId of [10, 20]) {
+    const folder = mkdtempSync(join(root, "profile-"));
+    writeFileSync(join(folder, "Local State"), JSON.stringify({ os_crypt: { encrypted_key: "test" } }));
+    const db = Journal.openProfile(folder);
+    try {
+      const register = new Register(folder, db, undefined, service);
+      assert.equal(register.info().customerOrigin, service);
+      const input = { businessId, locationId: businessId + 1, terminalId: businessId + 2,
+        email: "owner@example.test", password: "test", code: "0123456789abcdef0123", reconciled: true };
+      const before = observed.length;
+      for (const origin of ["https://different.test", "http://127.0.0.1:58609"])
+        await assert.rejects(register.unlock({ ...input, origin }), /original service/);
+      assert.equal(observed.length, before);
+      await register.unlock({ ...input, origin: service });
+      assert.equal(register.terminal, businessId + 2);
+      assert.equal(register.info().target.businessId, businessId);
+      assert.throws(() => new Register(folder, db, undefined, "https://different.test"), /original service/);
+      assert.equal(observed.length, before + 3);
+    } finally { db.close(); }
+  }
+});
+
 test("a lookup cannot release a payment lock and restart replays only the frozen shift", async t => {
   const dir = mkdtempSync(join(tmpdir(), "ezpos-register-"));
   let journal;

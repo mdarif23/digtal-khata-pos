@@ -15,5 +15,10 @@ export function WebAccess() {
     : status === "authenticated"
       ? ["/dashboard", bn ? "ড্যাশবোর্ড খুলুন" : "Open dashboard"]
       : ["/sign-in", bn ? "লগইন করুন" : "Sign in to Web POS"];
-  return <a className={styles.access} href={url}>{label} <ArrowRight size={18} aria-hidden /></a>;
+  return <>
+    {status !== "authenticated" && (
+      <a className={styles.signup} href="/sign-up">{bn ? "অ্যাকাউন্ট খুলুন" : "Create your account"}</a>
+    )}
+    <a className={styles.access} href={url}>{label} <ArrowRight size={18} aria-hidden /></a>
+  </>;
 }

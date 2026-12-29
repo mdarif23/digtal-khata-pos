@@ -1,0 +1,41 @@
+# Optional override for a shared customer host. Omitted from the default stack.
+# Compose with docker-compose.yml only after host setup and deployment approval.
+services:
+  backend:
+    environment:
+      APP_URL: ${SITE_ORIGIN:?set the HTTPS website origin}
+      BACKEND_URL: ${API_ORIGIN:?set the HTTPS API origin}
+      CORS_ORIGINS: ${SITE_ORIGIN},${POS_ORIGIN:?set the HTTPS POS origin}
+      EZPOS_NATIVE_ENROLLMENT: "true"
+      EZPOS_WINDOWS_PILOT: "true"
+      EZPOS_ANDROID_READS: "true"
+      EZPOS_ANDROID_CHECKOUT: "true"
+      EZPOS_ANDROID_HARDWARE: "true"
+      EZPOS_ANDROID_OFFLINE: ${EZPOS_INSTALLED_OFFLINE:-false}
+      EZPOS_WINDOWS_OFFLINE: ${EZPOS_INSTALLED_OFFLINE:-false}
+      EZPOS_CUSTOMER_BRIDGE: ${EZPOS_PUBLIC_DOWNLOADS:-0}
+    volumes:
+      - type: bind
+        source: ${EZPOS_BRIDGE_DIR:?set the reviewed bridge directory}
+        target: /app/apps/api/public/downloads
+        read_only: true
+        bind:
+          create_host_path: false
+  website:
+    environment:
+      EZPOS_PUBLIC_DOWNLOADS: ${EZPOS_PUBLIC_DOWNLOADS:-0}
+      EZPOS_RELEASE_DIR: /srv/ezpos-releases
+      EZPOS_DOWNLOAD_ORIGIN: ${SITE_ORIGIN}
+      EZPOS_DOWNLOAD_MANIFEST: ${EZPOS_DOWNLOAD_MANIFEST:-}
+    volumes:
+      - type: bind
+        source: ${EZPOS_RELEASES:?set the directory for verified installers}
+        target: /srv/ezpos-releases
+        read_only: true
+        bind:
+          create_host_path: false
+  caddy:
+    environment:
+      EZPOS_SITE_ORIGIN: ${SITE_ORIGIN}
+      EZPOS_API_ORIGIN: ${API_ORIGIN}
+      EZPOS_POS_ORIGIN: ${POS_ORIGIN}

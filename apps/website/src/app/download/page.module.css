@@ -32,8 +32,22 @@
 .cards p { margin-bottom: 1.75rem; flex: 1; }
 .format, .access { min-height: 48px; display: flex; align-items: center; font-weight: 600; }
 .format { border-top: 1px solid #e5e9f3; color: #596580; padding-top: 10px; font-size: .91rem; }
-.access { background: #493ed0; color: white; border-radius: 10px; justify-content: center; gap: 10px; }
+.access { background: #493ed0; color: white; border-radius: 10px; justify-content: center; gap: 10px; padding: .7rem; text-align: center; }
 .access:hover { background: #3329a1; }
+.signup { text-align: center; color: #3730ab; font-weight: 600; margin-bottom: 1rem; }
+.signup:hover { text-decoration: underline; }
+.page summary { cursor: pointer; color: #3730ab; font-weight: 600; }
+.digest { font-size: .875rem; margin-top: 1rem; }
+.digest code { display: block; overflow-wrap: anywhere; color: #394661; margin-top: .75rem; user-select: all; }
+.setup { margin-top: 2.5rem; }
+.setup h2 { font-size: 1.55rem; font-weight: 700; margin-bottom: .45rem; }
+.setup > p { max-width: 75ch; margin-bottom: 1.25rem; }
+.setup details { border-top: 1px solid #d9dfec; line-height: 1.65; }
+.setup details:last-child { border-bottom: 1px solid #d9dfec; }
+.setup summary { padding: 1rem 0; }
+.setup ol, .setup details p { color: #394661; margin-bottom: 1rem; max-width: 80ch; }
+.setup ol { list-style: decimal; padding-inline-start: 1.5rem; }
+.setup li + li { margin-top: .5rem; }
 .advice { margin-top: 2rem; display: flex; align-items: flex-start; gap: 1rem; padding: 1.6rem; background: #eceffd; border-radius: 16px; }
 .advice > svg { color: #4338ca; flex: none; }
 .advice h2 { font-weight: 700; font-size: 1.1rem; margin-bottom: .3rem; }

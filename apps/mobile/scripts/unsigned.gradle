@@ -1,0 +1,7 @@
+// Fail before execution if the build would sign or provision a debug key.
+gradle.taskGraph.whenReady { graph ->
+    graph.allTasks.each { task ->
+        if (task.name ==~ /(?i).*(createdebug|debugkeystore|keytool|signrelease|signapk|validatesigning|installrelease|publishrelease).*/)
+            throw new GradleException("Unexpected task in unsigned build: " + task.name)
+    }
+}

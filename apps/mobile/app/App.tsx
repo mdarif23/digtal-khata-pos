@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   AppState,
   Image,
+  Linking,
   ScrollView,
   StatusBar,
   Text,
@@ -14,6 +15,7 @@ import { endHardwareSession } from "../src/platform/register/hardware";
 import {
   branches,
   connect,
+  customer,
   server,
   signOut,
   type Reader,
@@ -161,7 +163,8 @@ export default function App() {
             {reader ? (
               <Button title="Sign out" quiet onPress={leave} />
             ) : (
-              <Text style={ui.label}>{process.env.EXPO_PUBLIC_EZPOS_EDITION === "D01" ? "D01 LAB" : "ANDROID PILOT"}</Text>
+              <Text style={ui.label}>{customer ? (customer.rehearsal ? "PREVIEW" : "Android") :
+                process.env.EXPO_PUBLIC_EZPOS_EDITION === "D01" ? "D01 LAB" : "ANDROID PILOT"}</Text>
             )}
           </View>
           {error ? (
@@ -169,7 +172,9 @@ export default function App() {
               {error}
             </Text>
           ) : null}
-          {!origin ? (
+          {customer?.rehearsal ? (
+            <Text style={ui.detail}>Preview build. Sign-in and sales are disabled.</Text>
+          ) : !origin ? (
             <Text style={ui.error}>
               This build needs a trusted HTTPS API origin.
             </Text>
@@ -341,7 +346,7 @@ export default function App() {
           ) : (
             <>
               <Text style={ui.title}>Sign in to your shop</Text>
-              <Text style={ui.detail}>{origin}</Text>
+              <Text style={ui.detail}>{customer ? "Use your ezPos website account. Choose your branch after signing in." : origin}</Text>
               <View style={[ui.card, { gap: 18 }]}>
                 <Field
                   label="Email address"
@@ -368,13 +373,25 @@ export default function App() {
                         password,
                       });
                       if (!rows.length) {
-                        setError("No active branches assigned.");
+                        setError(customer ? "Finish setting up your shop on the website or ask the owner for branch access." : "No active branches assigned.");
                         setPassword("");
                       }
                       setOptions(rows);
                     })
                   }
                 />
+                {customer && <>
+                  <Button quiet title="Create a shop" onPress={() => {
+                    setPassword("");
+                    void Linking.openURL(customer!.site + "/sign-up")
+                      .catch(() => setError("Open " + customer!.site + "/sign-up in your browser."));
+                  }} />
+                  <Button quiet title="Forgot password?" onPress={() => {
+                    setPassword("");
+                    void Linking.openURL(customer!.site + "/forgot-password")
+                      .catch(() => setError("Open " + customer!.site + "/forgot-password in your browser."));
+                  }} />
+                </>}
               </View>
             </>
           )}

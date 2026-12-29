@@ -4,10 +4,12 @@ import { rememberStation } from "@/auth/terminalBinding";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { TerminalSummary } from "../terminals.api";
+import { OfflineAccess, SeparateShifts } from "./InstalledAccess";
 
 type Branch = { businessId: number; locationId: number };
 type Preview = Branch & { business: string; location: string; targetId: number; kind: string };
 type Details = Branch & { enrollmentEnabled: boolean; profile: string;
+  installedCheckout?: boolean; offlineApprovals?: boolean;
   server: { id: number; status: string; generation: number; expiresAt: string } | null };
 type Invitation = Branch & { code: string; expiresAt: string; kind: string };
 
@@ -140,14 +142,17 @@ export function DeviceEnrollment({ terminals, branch }: { terminals: TerminalSum
         (server?.status==="active"?"Store assigned. Verify its first sync before using offline checkout.":
         details.enrollmentEnabled?"Run the store installation check, then issue a server code for this branch.":"Server enrollment is off. Existing counter registration remains available."):
         "Confirm this is the correct store and activate the employee’s store login."}</li>
-      <li>{terminals.length?"Choose the counter below and issue its PC code. Enter it only on the intended browser.":"Create a counter for this branch before issuing a PC code."}</li>
+      <li>{terminals.length?"Issue a PC code for a dedicated terminal. Use it once in the Windows app or in a browser.":"Create a counter for this branch before issuing a PC code."}</li>
+      {details.installedCheckout && <li>On Android, choose Phone register under this branch. As the owner, select Use my phone as a till once for a new phone.</li>}
       <li>Check the destination before registering. Pair the drawer separately, print a sample and verify the opening count.</li>
     </ol>}
     <StationClaim/>
     <MyInstalledSessions/>
+    {details?.installedCheckout && <SeparateShifts/>}
     {details && <fieldset disabled={busy} className="space-y-4">
       <div className="flex flex-wrap items-center gap-2 border-t pt-4">
         <select className="rounded-md border bg-background p-2" aria-label="Registered terminal" value={terminalId}
+          disabled={busy}
           onChange={e => {select(Number(e.target.value)); setCode(undefined);}}>
           <option value={0}>Select a terminal</option>
           {terminals.map(t => <option key={t.id} value={t.id}>{t.name} (#{t.id})</option>)}
@@ -156,6 +161,8 @@ export function DeviceEnrollment({ terminals, branch }: { terminals: TerminalSum
         {pc?.stationEnrolled && <Button variant="outline" onClick={() => void act("station",true)}>Revoke PC</Button>}
         {pc?.paired && <Button variant="outline" onClick={() => void act("bridge",true)}>Revoke bridge</Button>}
       </div>
+      {details.offlineApprovals && pc?.stationEnrolled && pc.status === "active" &&
+        <OfflineAccess key={pc.id} terminalId={pc.id}/>}
       {details.profile === "cloud" && details.enrollmentEnabled && <div className="space-y-3 border-t pt-4">
         <h4 className="font-medium">Store server · Business #{details.businessId} / Branch #{details.locationId}</h4>
         {!server ? <>
@@ -183,7 +190,8 @@ export function DeviceEnrollment({ terminals, branch }: { terminals: TerminalSum
     </fieldset>}
     {error && <p role="alert" className="text-destructive">{error}</p>}
     {code && <div role="status" className="space-y-2 rounded-md bg-muted p-3">
-      <p>One-time {code.kind} code · Business #{code.businessId} / Branch #{code.locationId}</p>
+      <p>One-time {code.kind} code · Business ID {code.businessId} · Location ID {code.locationId}
+        {code.kind === "station" && <> · Terminal ID {terminalId}</>}</p>
       <strong className="block break-all font-mono text-lg tracking-wider">{code.code}</strong>
       <p>Expires {new Date(code.expiresAt).toLocaleTimeString()}. Share privately with the intended recipient.</p>
       <Button size="sm" variant="outline" onClick={() => setCode(undefined)}>Hide code</Button>

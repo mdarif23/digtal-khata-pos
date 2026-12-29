@@ -1,4 +1,4 @@
-import {app,clipboard,BrowserWindow,dialog,ipcMain,Menu,protocol,screen,session,type MenuItemConstructorOptions} from "electron";
+import {app,clipboard,BrowserWindow,dialog,ipcMain,Menu,protocol,screen,session,shell,type MenuItemConstructorOptions} from "electron";
 import {existsSync,readFileSync,writeFileSync} from "node:fs";
 import {extname,join,resolve,sep} from "node:path";
 import {z} from "zod";
@@ -11,8 +11,19 @@ import {paper,printLabel,printReceipt,showPaper} from "./paper";
 
 const setup="ezpos://setup/",pos="ezpos://register/";
 let updates:WindowsNotice|undefined;
+let customerOrigin:string|undefined;
+let customerSite:string|undefined;
 if (process.platform === "win32" && app.isPackaged) {
   const metadata = JSON.parse(readFileSync(join(app.getAppPath(), "package.json"), "utf8"));
+  if (metadata.name === "ezpos-windows" || metadata.name === "ezpos-windows-preview") {
+    if (typeof metadata.ezposApiOrigin !== "string") throw Error("Missing customer service address.");
+    customerOrigin = metadata.ezposApiOrigin;
+    if (metadata.name === "ezpos-windows") {
+      const site = new URL(metadata.ezposSiteOrigin);
+      if (site.protocol !== "https:" || site.origin !== metadata.ezposSiteOrigin) throw Error("Invalid website address.");
+      customerSite = site.origin;
+    }
+  }
   if (metadata.ezposAppId) app.setAppUserModelId(metadata.ezposAppId);
   const offer=labCatalog.find(row=>row.platform==="windows-x64");
   if (offer && process.arch==="x64" && metadata.name==="ezpos-desktop-d01-lab")
@@ -130,6 +141,16 @@ function menus() {
           "Check the printer, queue and last receipt before making another copy. The sale is saved."))}))},
       {label:"Sign out",click:()=>void lock().catch(()=>inform("Wait for checkout to finish."))});
   }
+  if (customerSite) {
+    const site = customerSite;
+    if (register.locked) items.push({label:"Create a shop", click:()=>void shell.openExternal(site+"/sign-up")
+      .catch(()=>inform("Open "+site+"/sign-up in your browser."))});
+    items.push({label:"Check for updates · v"+app.getVersion(),click:()=>{
+      if (!updateJournalClear(db.offlineStorage(),"windows-x64"))
+        return inform("Finish checkout, sync pending payments and return unused reservations before updating.");
+      void shell.openExternal(site+"/download").catch(()=>inform("Open "+site+"/download in your browser."));
+    }});
+  }
   items.push({label:"Export support summary",click:()=>void support()},{role:"quit"});
   const menu:MenuItemConstructorOptions[]=[{label:"Register",submenu:items},{role:"editMenu"},{role:"windowMenu"}];
   lastNotice=noticeLabel();
@@ -154,7 +175,7 @@ async function support() {
 async function start() {
   const folder=app.getPath("userData");
   db=Journal.openProfile(folder);
-  register=new Register(folder,db,startup.signal);
+  register=new Register(folder,db,startup.signal,customerOrigin);
   let preparingProfile = true;
   void register.ready.then(() => { preparingProfile = false; });
   session.defaultSession.setPermissionRequestHandler((_wc,_permission,done)=>done(false));

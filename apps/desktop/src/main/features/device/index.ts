@@ -59,9 +59,21 @@ export class RegisterSession {
   private current?: Identity;
   readonly clock = offlineCash.trustedClock();
 
-  constructor(folder: string, db: Pick<Journal, "summary">, startup?: AbortSignal) {
+  constructor(folder: string, db: Pick<Journal, "summary">, startup?: AbortSignal, private readonly customerOrigin?: string) {
+    if (customerOrigin !== undefined &&
+        (!customerOrigin.startsWith("https://") || validOrigin(customerOrigin) !== customerOrigin))
+      throw Error("Invalid customer service address.");
     this.profile = new WindowsProfile(folder, db, startup);
-    if (this.profile.target) this.client = this.connect(this.profile.target.origin);
+    if (this.profile.target) {
+      this.requireService(this.profile.target.origin);
+      this.client = this.connect(this.profile.target.origin);
+    }
+  }
+
+  // A saved pairing must never send credentials to a different server after an update.
+  private requireService(origin: string) {
+    if (this.customerOrigin !== undefined && origin !== this.customerOrigin)
+      throw Error("Return to the original service.");
   }
 
   get ready() { return this.profile.ready; }
@@ -76,7 +88,7 @@ export class RegisterSession {
     return JSON.stringify([this.profile.target!.origin, s.destination, s.businessId, s.locationId, s.terminalId, s.installationId, s.userId]);
   }
   get terminal() { return this.profile.target?.terminalId; }
-  info() { return this.profile.info(); }
+  info() { return { ...this.profile.info(), customerOrigin: this.customerOrigin }; }
   setPrinter(printer: string, width: 58 | 80, labelPrinter?: string, sensor?: ReceiptPaperSensor | null, autoDrawer?: boolean) {
     return this.profile.setPrinter(printer, width, labelPrinter, sensor, autoDrawer);
   }
@@ -115,6 +127,7 @@ export class RegisterSession {
   }
 
   private async request(origin: string, path: string, body?: unknown, token?: string, shift?: number) {
+    this.requireService(origin);
     const target = this.profile.target;
     return fetch(origin + "/api" + path, {
       method: body === undefined ? "GET" : "POST", redirect: "error",
@@ -153,6 +166,7 @@ export class RegisterSession {
     if (raw) {
       const { origin: input, businessId, locationId, terminalId, email, password, code } = login.parse(raw);
       const origin = validOrigin(input);
+      this.requireService(origin);
       const target = { origin, businessId, locationId, terminalId };
       if (this.profile.target && JSON.stringify(target) !== JSON.stringify(this.profile.target))
         throw Error("Return to the original counter.");

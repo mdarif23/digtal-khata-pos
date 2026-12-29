@@ -3,11 +3,14 @@ import { fetch } from "expo/fetch";
 import { DeviceAccessDenied, type DeviceTransport } from "@ezpos/pos-core";
 import { trustedClock } from "../allowances";
 import { target } from "../target";
+import { expo } from "../../../app.json";
+import { customerConfig } from "../customer";
 import { RateLimited } from "../syncThrottle";
 import { stockShortage, type Shortage } from "../stockRefresh";
 
-const config = process.env.EXPO_PUBLIC_EZPOS_ORIGIN ?? "";
-export const server = () => target(config, __DEV__ || isRunningInExpoGo());
+export const customer = customerConfig(expo);
+export const server = () => customer?.api ??
+  target(process.env.EXPO_PUBLIC_EZPOS_ORIGIN ?? "", __DEV__ || isRunningInExpoGo());
 export const clock = trustedClock();
 export class Unreachable extends Error {}
 

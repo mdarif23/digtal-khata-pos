@@ -8,7 +8,8 @@
     "android": "expo run:android",
     "check": "tsc --noEmit",
     "test": "node --experimental-strip-types --test test/*.test.mjs",
-    "bundle": "expo export --platform android"
+    "bundle": "expo export --platform android",
+    "customer:android": "node --experimental-strip-types scripts/customer-android.mjs"
   },
   "dependencies": {
     "@ezpos/pos-core": "file:../../packages/pos-core",
