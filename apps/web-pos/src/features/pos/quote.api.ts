@@ -55,6 +55,8 @@ export interface QuoteTotals {
     unitCost?: number;
     grossProfit?: number;
   }[];
+  /** Present only when this basket cannot be assembled from sellable stock. */
+  componentShortage?: string;
   marginProtection?: {
     stockCostVerified: boolean;
     approvalRequired: boolean;

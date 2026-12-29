@@ -19,6 +19,7 @@ import {
   conflictResolutionSchema,
   getOfflineSession,
   grantAllocations,
+  releaseExpiredBrowserAllocations,
   listConflicts,
   previewDeliveryFeeSettlement,
   resolveConflict,
@@ -80,6 +81,9 @@ router.get("/api/offline/session", ...read, async (req: Request, res: Response) 
 });
 
 const allocationsSchema = z.object({
+  releaseExpiredOnly: z.boolean().optional(),
+  browserCacheId: z.string().uuid().optional(),
+  drainedThrough: z.number().int().positive().max(8640000000000000).optional(),
   requestedOnly: z.boolean().optional(),
   variantIds: z.array(z.number().int().positive()).max(2000),
 });
@@ -105,12 +109,26 @@ router.post(
           message: "Offline mode requires a bound terminal.",
         });
       }
+      if (parsed.data.releaseExpiredOnly) {
+        const { browserCacheId, drainedThrough, variantIds, requestedOnly } = parsed.data;
+        if (req.desktop || !requestedOnly || !browserCacheId || !drainedThrough || variantIds.length) {
+          return res.status(400).json({ success: false, message: "A drained browser queue is required." });
+        }
+        const released = await releaseExpiredBrowserAllocations(
+          getBusinessId(req), getLocationId(req), terminalId,
+          { id: browserCacheId, drainedThrough, userId: req.user!.id },
+        );
+        return res.status(200).json({ data: { released } });
+      }
       const data = await grantAllocations(
         getBusinessId(req),
         getLocationId(req),
         terminalId,
         parsed.data.variantIds,
         parsed.data.requestedOnly,
+        parsed.data.requestedOnly && parsed.data.browserCacheId && !req.desktop
+          ? { id: parsed.data.browserCacheId, drainedThrough: parsed.data.drainedThrough, userId: req.user!.id }
+          : undefined,
       );
       return res.status(200).json({ data });
     } catch (err: unknown) {

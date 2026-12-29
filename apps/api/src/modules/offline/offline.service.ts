@@ -97,6 +97,7 @@ async function activeAllocations(
   terminalId: number,
   locationId: number,
   requested?: number[],
+  browserCacheId?: string,
 ): Promise<AllocationView[]> {
   // Timers expire permission to sell, never the hold on outstanding units.
   const rows = await db
@@ -120,6 +121,7 @@ async function activeAllocations(
         eq(offlineAllocations.locationId, locationId),
         requested ? inArray(offlineAllocations.variantId, requested) : undefined,
         eq(offlineAllocations.status, "active"),
+        sql`(${offlineAllocations.browserCacheId} IS NULL OR ${offlineAllocations.browserCacheId} = ${browserCacheId ?? null}::uuid)`,
         sql`${offlineAllocations.expiresAt} > clock_timestamp()`,
       ),
     );
@@ -146,6 +148,67 @@ export async function getOfflineSession(
   return { policies, allocations, serverTime: new Date().toISOString() };
 }
 
+type BrowserCheckpoint = { id: string; drainedThrough?: number | undefined; userId: number };
+
+// Expiry stops new offline sales. Only the same browser, after serializing
+// with its durable outbox, can rule out a sale taken before that deadline.
+function expiredForBrowser(businessId: number, locationId: number, terminalId: number, cache: BrowserCheckpoint) {
+  return sql`a.business_id=${businessId} AND a.location_id=${locationId}
+    AND a.terminal_id=${terminalId} AND a.browser_cache_id=${cache.id}::uuid
+    AND a.status='active' AND a.expires_at<=statement_timestamp()
+    AND a.expires_at<=to_timestamp(${cache.drainedThrough ?? 0}::double precision/1000)
+    AND NOT EXISTS (SELECT 1 FROM sync_conflicts c WHERE c.business_id=a.business_id
+      AND (c.terminal_id=a.terminal_id OR c.terminal_id IS NULL)
+      AND c.status IN ('open','awaiting_fee_settlement'))`;
+}
+
+// Caller holds the stock locks in checkout order. Recheck eligibility after
+// waiting for locks so a concurrent renewal or release cannot be overwritten.
+async function releaseLocked(
+  tx: Tx, businessId: number, locationId: number, terminalId: number,
+  cache: BrowserCheckpoint, variantIds: number[],
+) {
+  const released = new Set<number>();
+  if (!cache.drainedThrough || !variantIds.length) return released;
+  const result = await tx.execute<{ id: number; variant_id: number }>(sql`
+    UPDATE offline_allocations a SET status='released',updated_at=clock_timestamp()
+    WHERE ${expiredForBrowser(businessId, locationId, terminalId, cache)}
+      AND a.variant_id = ANY(${sql.param(variantIds)}::int[])
+    RETURNING a.id, a.variant_id`);
+  if (result.rows.length) {
+    for (const row of result.rows) released.add(row.variant_id);
+    await recordAuditInTx(tx, {
+      businessId, locationId, actorUserId: cache.userId,
+      action: "offline.expired_allocations_released", entityType: "pos_terminal", entityId: terminalId,
+      metadata: { allocationIds: result.rows.map(row => row.id) },
+    });
+  }
+  return released;
+}
+
+// Independent of catalog pagination and allowance renewal. Bound the work per
+// checkpoint and never grant replacement stock as a side effect of cleanup.
+export async function releaseExpiredBrowserAllocations(
+  businessId: number, locationId: number, terminalId: number, cache: BrowserCheckpoint,
+) {
+  return db.transaction(async tx => {
+    if (env.syncEnabled) {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock_shared(244,1)`);
+      const runtime = await tx.execute(sql`SELECT 1 FROM store_runtime WHERE singleton AND NOT recovery
+        AND business_id=${businessId} AND location_id=${locationId} AND valid_until>clock_timestamp()
+        AND verified_at>clock_timestamp()-interval '24 hours' FOR SHARE`);
+      if (!runtime.rowCount) throw new ConflictError("Reconnect the store before releasing offline stock.");
+    }
+    const stock = await tx.execute<{ variant_id: number }>(sql`
+      SELECT s.variant_id FROM offline_allocations a
+      JOIN inventory_stock s USING (business_id, location_id, variant_id)
+      WHERE ${expiredForBrowser(businessId, locationId, terminalId, cache)}
+      ORDER BY s.id LIMIT 500 FOR UPDATE OF s SKIP LOCKED`);
+    return (await releaseLocked(tx, businessId, locationId, terminalId, cache,
+      stock.rows.map(row => row.variant_id))).size;
+  });
+}
+
 /**
  * (Re)grants allowances for the requested variants. allowance =
  * stock − reserved − Σ(other terminals' active allowances), floored at 0 —
@@ -158,6 +221,7 @@ export async function grantAllocations(
   terminalId: number,
   variantIds: number[],
   requestedOnly = false,
+  cache?: BrowserCheckpoint,
 ): Promise<AllocationView[]> {
   if (variantIds.length === 0) return activeAllocations(businessId, terminalId, locationId);
   const uniqueIds = [...new Set(variantIds)].filter((id) => Number.isInteger(id) && id > 0);
@@ -180,6 +244,10 @@ export async function grantAllocations(
       if (!result.rowCount) throw new ConflictError("Reconnect the store before preparing offline stock.");
       expiresAt.setTime(Math.min(expiresAt.getTime(), new Date(String(result.rows[0]!.until_at)).getTime()));
     }
+
+    const released = requestedOnly && cache?.drainedThrough
+      ? await releaseLocked(tx, businessId, locationId, terminalId, cache, uniqueIds)
+      : new Set<number>();
 
     // Keep the locked stock lookup separate. A new location with stale
     // statistics can otherwise rescan its entire stock for every variant.
@@ -223,6 +291,7 @@ export async function grantAllocations(
 
     const grants = [];
     for (const row of rows) {
+      if (released.has(row.variantId)) continue;
       if (row.trackingType === "serial" || row.policy === "blocked" ||
           ((env.syncEnabled || requestedOnly) && row.trackingType==="batch")) continue;
       const scale = row.soldByWeight ? 1000 : 1;
@@ -232,18 +301,27 @@ export async function grantAllocations(
       // Background browser preparation must leave units for connected tills.
       const share = requestedOnly ? 0.25 : 1;
       const allowance = Math.max(0, Math.floor(available * scale * share + 1e-8) / scale);
-      grants.push(sql`(${businessId}, ${locationId}, ${terminalId}, ${row.variantId}, ${allowance}, 'active', ${expiresAt.toISOString()}::timestamptz)`);
+      grants.push(sql`(${businessId}, ${locationId}, ${terminalId}, ${row.variantId}, ${allowance}, 'active', ${expiresAt.toISOString()}::timestamptz, ${cache?.id ?? null}::uuid)`);
     }
     if (grants.length) {
       await tx.execute(sql`INSERT INTO offline_allocations
-        (business_id, location_id, terminal_id, variant_id, allocated_qty, status, expires_at)
+        (business_id, location_id, terminal_id, variant_id, allocated_qty, status, expires_at, browser_cache_id)
         VALUES ${sql.join(grants, sql`, `)}
         ON CONFLICT (terminal_id, variant_id) WHERE status = 'active'
         DO UPDATE SET allocated_qty = greatest(offline_allocations.allocated_qty, EXCLUDED.allocated_qty + offline_allocations.consumed_qty),
+                      browser_cache_id = EXCLUDED.browser_cache_id,
                       location_id = EXCLUDED.location_id,
-                      expires_at = EXCLUDED.expires_at,
+                      -- An idle browser refreshing its catalog must not postpone
+                      -- the deadline on outstanding stock indefinitely.
+                      expires_at = CASE WHEN EXCLUDED.browser_cache_id IS NOT NULL
+                        AND offline_allocations.allocated_qty > offline_allocations.consumed_qty
+                        THEN least(offline_allocations.expires_at, EXCLUDED.expires_at)
+                        ELSE EXCLUDED.expires_at END,
                       updated_at = now() WHERE offline_allocations.location_id=EXCLUDED.location_id
           AND offline_allocations.business_id=EXCLUDED.business_id
+          AND (offline_allocations.browser_cache_id IS NOT DISTINCT FROM EXCLUDED.browser_cache_id
+            OR (offline_allocations.browser_cache_id IS NULL AND offline_allocations.consumed_qty>=offline_allocations.allocated_qty
+              AND ${Boolean(cache?.drainedThrough)}))
           AND (offline_allocations.expires_at>clock_timestamp()
             OR offline_allocations.consumed_qty>=offline_allocations.allocated_qty)`);
     }
@@ -257,7 +335,7 @@ export async function grantAllocations(
     entityId: terminalId,
     metadata: { variantCount: uniqueIds.length, ttlHours: policies.offlineAllocationTtlHours },
   });
-  return activeAllocations(businessId, terminalId, locationId, requestedOnly ? uniqueIds : undefined);
+  return activeAllocations(businessId, terminalId, locationId, requestedOnly ? uniqueIds : undefined, cache?.id);
 }
 
 // ---------------------------------------------------------------------------

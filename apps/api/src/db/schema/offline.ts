@@ -9,6 +9,7 @@ import {
   serial,
   text,
   timestamp,
+  uuid,
   varchar,
 } from "drizzle-orm/pg-core";
 import { businesses } from "./businesses.js";
@@ -41,6 +42,7 @@ export const offlineAllocations = pgTable(
       .notNull()
       .references(() => productVariants.id, { onDelete: "cascade" }),
     allocatedQty: numeric("allocated_qty", { precision: 18, scale: 3, mode: "number" }).notNull(),
+    browserCacheId: uuid("browser_cache_id"),
     consumedQty: numeric("consumed_qty", { precision: 18, scale: 3, mode: "number" }).default(0).notNull(),
     status: varchar("status", { length: 20 }).default("active").notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),

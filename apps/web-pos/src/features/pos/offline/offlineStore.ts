@@ -472,6 +472,28 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
         }
       }
     };
+    let lastCheckedScope = "";
+    let nextCheck = 0;
+    let checkingReservations = false;
+    // A healthy counter can have no prepared products for hours. Reconcile on
+    // its existing heartbeat, independently of grant refresh and sales replay.
+    const checkReservations = async (scope: string, target: string) => {
+      const key = scope + "/" + target;
+      if (checkingReservations || (key === lastCheckedScope && performance.now() < nextCheck)) return;
+      checkingReservations = true;
+      try {
+        const { releaseExpiredReservations } = await import("./allocations.js");
+        if (!get().online || get().syncing || scope !== registerScope("outbox") || target !== destination()) return;
+        await releaseExpiredReservations();
+        lastCheckedScope = key;
+        nextCheck = performance.now() + 60_000;
+      } catch {
+        // Keep the hold and retry on the next healthy probe. A cleanup error
+        // must not switch a connected cashier into offline payment mode.
+      } finally {
+        checkingReservations = false;
+      }
+    };
     let failures=0,successes=0,probing=false;
     const probe=async()=>{
       if(probing)return;
@@ -506,6 +528,7 @@ export const useOfflineStore = create<OfflineState>()((set, get) => ({
         const recovered=get().online || successes>=2;
         set({connection:{...data,receivedAt,checkedScope:scope,checkedDestination:target},checkedAt:Date.now(),checkingFailed:false,online:recovered,offlineMode:!recovered});
         if(recovered && successes===2) void get().syncNow().then(()=>refreshGrants());
+        if (recovered && !get().syncing) void checkReservations(scope, target);
       }catch(error){
         successes=0;
         if(scope!==registerScope("outbox")) return;

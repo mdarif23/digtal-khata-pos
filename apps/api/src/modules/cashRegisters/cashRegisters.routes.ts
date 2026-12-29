@@ -87,7 +87,7 @@ const sessionPhysicalWrite = [
   requireFullAccess,
 ] as const;
 
-router.get("/api/sessions/current", ...sessionRead, cashRegistersController.getCurrentSessionHandler);
+router.get("/api/sessions/current", ...sessionRead, requireLocationAccess(), requireTerminalContext(), cashRegistersController.getCurrentSessionHandler);
 // Register summaries feed the reports hub — financial report scope.
 router.get(
   "/api/reports/registers",

@@ -510,6 +510,14 @@ describe("multi-terminal Phase 1", { skip: !runIntegration }, () => {
     const sessionB = openB.json.data.id;
     assert.equal(openB.json.data.terminalId, terminalMain2);
 
+    for (const [terminal, expected] of [[terminalMain, sessionA], [terminalMain2, sessionB]]) {
+      const current = await api("GET", "/api/sessions/current", undefined, { "X-Terminal-Id": String(terminal) });
+      assert.equal(current.status, 200);
+      assert.equal(current.json.data.id, expected);
+    }
+    const unassigned = await api("GET", "/api/sessions/current");
+    assert.equal(unassigned.json.data, null);
+
     // A cash sale from terminal 2 lands in the TERMINAL-2 drawer (the
     // physical drawer that actually received the cash), not the cashier's
     // other session.

@@ -131,7 +131,7 @@ export async function basketOperation(header: string | undefined, input: unknown
       SELECT id,quote_number AS number,status,grand_total::float8 AS total FROM quotations
       WHERE business_id=$1 AND location_id=$2 AND quote_number ILIKE $3
       ORDER BY id DESC LIMIT 50`, [b,l,q])).rows : [];
-    const shift=convert ? await getCurrentSession(b,u) : null;
+    const shift=convert ? await getCurrentSession(b,u,{terminalId:t}) : null;
     return { receiptFilters:true,packQuotes:!!(c.packs && c.advanced && advancedEnabled() && pricingEnabled()), holds, quotes, waiting, create, view, convert, receipts, handoff:supported,
       methods:convert ? await quotationMethods(actor) : undefined,
       gateways:c.verified && convert ? await quotationGateways(actor) : undefined,

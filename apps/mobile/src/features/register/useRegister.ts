@@ -393,7 +393,7 @@ export function useRegister({
         if (active && request === last.current) setStockChecked(undefined);
       } finally { fetching = false; }
     };
-    const timer=setInterval(refresh,20000);
+    const timer=setInterval(refresh,6000);
     return () => {active=false;clearInterval(timer);};
   }, [page, shift, busy, scanning, rows.length, outstanding, api, text, last, setItems, setMore, setStockChecked]);
   async function scan() {

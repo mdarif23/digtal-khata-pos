@@ -20,7 +20,7 @@ import {
   or,
   sql,
 } from "drizzle-orm";
-import { layerAvailability, lockLotsAgainstRecall } from "../inventory/batchAvailability.js";
+import { componentAvailability, layerAvailability, lockLotsAgainstRecall, readEligibleStock } from "../inventory/batchAvailability.js";
 import { batchSaleEligible, businessExpiryDateSql, expiryPolicyField } from "../inventory/batchExpiry.js";
 import { db } from "../../db/schema/index.js";
 import { products } from "../../db/schema/products.js";
@@ -70,7 +70,7 @@ import { steadfastReturnStatus } from "../commerce/steadfast.client.js";
 import { saleShipments } from "../../db/schema/saleShipments.js";
 import { salePaymentIntents } from "../../db/schema/salePaymentIntents.js";
 import { posCardCheckouts, type VerifiedCheckoutMethod } from "../../db/schema/posCardCheckouts.js";
-import { releaseCardStockInTx } from "./posCardStockHolds.js";
+import { releaseCardStockInTx, totalReservedStockQuantity } from "./posCardStockHolds.js";
 import { receiptShareTokens } from "../../db/schema/receiptShare.js";
 import { resolveRefundProvider as resolveIntentProvider } from "./refundProvider.js";
 import {
@@ -891,6 +891,57 @@ type ProtectionItem = {
   uomSnapshot?: { conversionId: number | null } | null | undefined;
 };
 
+type SaleBoms = Awaited<ReturnType<typeof getBomsForVariants>>;
+
+// Quote and sale must expand the same base units, including per-line waste.
+function expandStockDemand<T extends { variantId: number; quantity: number }>(items: T[], boms: SaleBoms) {
+  return items.flatMap((item) => {
+    const parts = boms.get(item.variantId);
+    return parts ? parts.map((part) => ({
+      ...item,
+      variantId: part.componentVariantId,
+      quantity: stockUnits(item.quantity * part.quantity * (1 + part.wastePercent / 100)),
+    })) : [item];
+  });
+}
+
+// Advisory, read-only. The sale still locks stock and verifies holds and batches.
+async function previewComponentShortage(
+  tx: DbTransaction, businessId: number, locationId: number,
+  items: ProtectionItem[], boms: SaleBoms,
+) {
+  if (!boms.size) return;
+  const names = new Map([...boms.values()].flatMap(parts =>
+    parts.map(part => [part.componentVariantId, part.componentName] as const)));
+  // A component can also appear on its own or in several products.
+  const demand = new Map<number, number>();
+  for (const { variantId, quantity } of expandStockDemand(items, boms)) {
+    if (names.has(variantId)) demand.set(variantId, stockUnits((demand.get(variantId) ?? 0) + quantity));
+  }
+  const ids = [...demand.keys()];
+  const rows = await tx.select({
+    id: inventoryStock.variantId, quantity: inventoryStock.quantity, held: totalReservedStockQuantity,
+  }).from(inventoryStock).where(and(
+    eq(inventoryStock.businessId, businessId), eq(inventoryStock.locationId, locationId),
+    inArray(inventoryStock.variantId, ids),
+  ));
+  const stock = new Map(rows.map(row => [row.id, row]));
+  // Assembly cannot select an exact batch. Without a usable layer FIFO cannot fulfill the sale.
+  const eligible = await readEligibleStock(tx, businessId, locationId, ids, false);
+  for (const [id, needed] of demand) {
+    const row = stock.get(id);
+    const held = Number(row?.held ?? 0);
+    const physical = Number(row?.quantity ?? 0);
+    const { available, short, restricted } = componentAvailability(physical, eligible.get(id), held, needed);
+    if (!short) continue;
+    const advice = [
+      ...(restricted ? ["Check batch expiry and restrictions."] : []),
+      ...(held > 0 ? ["Check stock reservations."] : []),
+    ].join(" ") || "Reduce the quantity or restock this component.";
+    return `Insufficient stock for component ${names.get(id)}. Need ${needed}, available ${stockUnits(available)}. ${advice}`;
+  }
+}
+
 export async function previewAllocatedCosts(
   tx: DbTransaction,
   businessId: number,
@@ -1323,10 +1374,7 @@ export async function createSale(
     }
     if ((env.syncEnabled || options.writer?.generation) && existingVariants.some(v=>v.trackingType==="serial"))
       throw new ConflictError("Reconnect to cloud checkout to verify this serial number.");
-    const stockDemand=baseItems.flatMap(item=>{
-      const parts=bomByVariant.get(item.variantId);
-      return parts?parts.map(part=>({...item,variantId:part.componentVariantId,quantity:stockUnits(item.quantity*part.quantity*(1+part.wastePercent/100))})):[item];
-    });
+    const stockDemand = expandStockDemand(baseItems, bomByVariant);
     if (!options.checkCardTotal) await useBudget(tx, businessId, locationId, options.writer, stockDemand);
     // Release only the replaying browser's units, under the same ordered
     // stock locks used to issue grants. A failed sale rolls this back too.
@@ -4856,6 +4904,7 @@ export async function quoteSaleTotals(
       Math.max(0, roundMoney(totals.finalTotal - chargesTotal) - couponDiscount) + chargesTotal + (deliveryFee ?? 0),
     );
     const boms = await getBomsForVariants(businessId, variantIds, tx);
+    const componentShortage = await previewComponentShortage(tx, businessId, locationId, trustedItems, boms);
     const costs = await previewAllocatedCosts(tx, businessId, locationId, trustedItems, boms);
     const { minMarginPercent } = await getPricingSettingsView(businessId, tx);
     const minimums = new Map(variants.map((v) => [v.id, v.minSellingPrice == null ? null : Number(v.minSellingPrice)]));
@@ -4914,6 +4963,7 @@ export async function quoteSaleTotals(
       chargesTotal,
       ...(deliveryFee === undefined ? {} : { deliveryFee }),
       finalTotal,
+      ...(componentShortage && { componentShortage }),
       ...(installed ? { installedLines: installedQuoteLines(trustedItems), installedNet: revenue } : {}),
       usesTaxRules,
       perLine,

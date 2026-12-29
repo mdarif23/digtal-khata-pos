@@ -64,7 +64,7 @@ export function Cart({ model, button, back, chooseCustomer, basketTools, offerBu
       {customer && state?.customerLookup && shift && !api.disconnected &&
         button(t("Balances and Buy again","ব্যালেন্স ও আবার কিনুন"),()=>viewCustomer(),true)}
       {button(
-        t("Get server quote", "দাম যাচাই"),
+        t("Review payment", "পেমেন্ট যাচাই"),
         () =>
           run(async () => {
             const q = await api.quote(shift!.id, customer?.id ?? null, rows, pricing, extras);

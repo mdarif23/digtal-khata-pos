@@ -704,7 +704,15 @@ export function CartCalculation({
             </div>
           </details>
         )}
-        <fieldset disabled={stockBlocked} className="col-span-12 min-w-0">
+        {totals.componentShortage && (
+          <div className="col-span-12 flex items-center gap-2 rounded-md border border-amber-500 bg-amber-50 p-2 text-sm text-amber-950">
+            <p role="alert" className="min-w-0 break-words">{totals.componentShortage}</p>
+            <Button type="button" variant="outline" size="sm" onClick={totals.retryQuote}>
+              {t("pos:recheckStock", { defaultValue: "Recheck stock" })}
+            </Button>
+          </div>
+        )}
+        <fieldset disabled={stockBlocked || !!totals.componentShortage} className="col-span-12 min-w-0">
           {/* payment charges the authoritative quote total — it already
               includes the coupon discount and the inclusive/exclusive tax
               split; deriving it from afterDiscount + vat double-counts */}
@@ -837,7 +845,7 @@ function CartTextModal({
           <span>{tk(totals.marginProtection.maxAdditionalCartDiscount)}</span>
         </div>
       )}
-      {totals.marginProtection?.stockCostVerified === false && (
+      {!totals.componentShortage && totals.marginProtection?.stockCostVerified === false && (
         <p className="text-xs text-warning">
           {t("pos:stockCostUnverified", { defaultValue: "The selected stock cost could not be verified yet." })}
         </p>

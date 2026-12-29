@@ -3,6 +3,15 @@ import { inventoryManufacturerLots } from "../../db/schema/inventoryManufacturer
 import { inventoryBatches } from "../../db/schema/inventoryBatches.js";
 import type { Tx } from "../../services/audit.js";
 import { batchSaleEligible, expiryPolicyField } from "./batchExpiry.js";
+import { freeStock, stockTolerance } from "./stockAvailability.js";
+
+// An assembled item must draw from usable FIFO layers. A stock balance
+// without any corresponding layers cannot satisfy a component requirement.
+export function componentAvailability(physical:number, eligible:number|undefined, held:number, needed:number) {
+  const usable = eligible ?? 0;
+  const available = freeStock(physical, usable, held);
+  return { available, short: needed > available + stockTolerance, restricted: usable + stockTolerance < physical };
+}
 
 export function quarantinedQuantity(businessId: number, batchId: number | SQL) {
   return sql<number>`COALESCE((SELECT SUM(q.open_quantity) FROM inventory_batch_quality_cases q
