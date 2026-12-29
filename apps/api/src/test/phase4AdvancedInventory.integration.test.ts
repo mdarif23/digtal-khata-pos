@@ -11,6 +11,7 @@ import { after, before, describe, it } from "node:test";
 import type { AddressInfo } from "node:net";
 import { buildApp } from "../app.js";
 import { ensureRbacSeed } from "../rbac/seed.js";
+import { ensureTestTrial, selectTestBillingPlan } from "./paid-plan-fixture.js";
 
 const runIntegration =
   process.env.INTEGRATION_TESTS === "1" && Boolean(process.env.DATABASE_URL);
@@ -30,11 +31,7 @@ describe("phase4 advanced inventory", { skip: !runIntegration }, () => {
         `SAFETY ABORT: connected to "${db.rows[0]?.db}" — integration tests may only run against ezpos_test.`,
       );
     }
-    // This fixture creates two locations and transfers stock. Set its feature
-    // explicitly so success doesn't depend on another test seeding the plan.
-    await client.query(`INSERT INTO subscription_plans (name,slug,interval,price,currency,is_active,features)
-      VALUES ('Free trial','free-trial','monthly',0,'BDT',true,'{"multiLocation":true}')
-      ON CONFLICT (slug) DO UPDATE SET features=coalesce(subscription_plans.features,'{}'::jsonb)||EXCLUDED.features`);
+    await ensureTestTrial(client);
     await client.end();
     await ensureRbacSeed();
     const app = buildApp();
@@ -142,9 +139,20 @@ describe("phase4 advanced inventory", { skip: !runIntegration }, () => {
       email: `p4-owner-${stamp}@example.test`,
     };
 
+    // Give this business two locations without changing the shared trial plan.
+    const { default: pg } = await import("pg");
+    const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+    await client.connect();
+    try {
+      await selectTestBillingPlan(client, owner.businessId, { multiLocation: true });
+    } finally {
+      await client.end();
+    }
     const a = await api(owner, "POST", "/api/locations", { name: `P4 A ${stamp}` });
+    assert.equal(a.status, 201, JSON.stringify(a.body));
     locationA = payload<{ data: { id: number } }>(a).data.id;
     const b = await api(owner, "POST", "/api/locations", { name: `P4 B ${stamp}` });
+    assert.equal(b.status, 201, JSON.stringify(b.body));
     locationB = payload<{ data: { id: number } }>(b).data.id;
 
     const unitRes = await api(owner, "POST", "/api/product/unit", {
@@ -374,6 +382,17 @@ describe("phase4 advanced inventory", { skip: !runIntegration }, () => {
     const aBefore = stockMap.get(variantA) ?? 0;
     const bBefore = stockMap.get(variantB) ?? 0;
 
+    // A component sold on its own and inside a pack draws from the same stock.
+    const preview = (loose: number) => api(owner, "POST", "/api/sales/quote", {
+      items: [{ variantId: composite, quantity: 1 }, { variantId: variantB, quantity: loose }],
+    });
+    const covered = await preview(bBefore - 1);
+    assert.equal(covered.status, 200, JSON.stringify(covered.body));
+    assert.equal(covered.body.data.componentShortage, undefined);
+    const short = await preview(bBefore);
+    assert.equal(short.status, 200, JSON.stringify(short.body));
+    assert.ok(short.body.data.componentShortage.includes(`P4 Chips ${stamp}. Need ${bBefore + 1}, available ${bBefore}.`));
+
     // Sell 2 composites → A −4, B −2.
     const sale = await api(owner, "POST", "/api/sales", {
       saleDate: new Date().toISOString(),
@@ -418,6 +437,9 @@ describe("phase4 advanced inventory", { skip: !runIntegration }, () => {
       assert.equal((await api(owner, "POST", `/api/stock-transfers/${drainTransferId}/authorize`)).status, 200);
       await api(owner, "POST", `/api/stock-transfers/${drainTransferId}/ship`);
     }
+    const preview = await api(owner, "POST", "/api/sales/quote", { items: [{ variantId: composite, quantity: 1 }] });
+    assert.equal(preview.status, 200, JSON.stringify(preview.body));
+    assert.match(preview.body.data.componentShortage, /P4 Chips .*Need 1, available 0/);
     const sale = await api(owner, "POST", "/api/sales", {
       saleDate: new Date().toISOString(),
       customerId: null,

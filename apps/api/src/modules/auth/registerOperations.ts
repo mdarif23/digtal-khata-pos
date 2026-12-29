@@ -1,3 +1,4 @@
+import { getAllowMultipleDrawerSessions } from "../posSettings/posSettings.service.js";
 import { createHmac } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
@@ -198,7 +199,7 @@ export async function registerOperation(
   const cmd = input.parse(body);
   if (cmd.action === "status" || cmd.action === "invoices") {
     if (!actor.active) throw deny();
-    const shift = await getCurrentSession(b, u, { includeCloseWindow: true });
+    const shift = await getCurrentSession(b, u, { terminalId: t, includeCloseWindow: true });
     if (shift && (shift.locationId !== l || shift.terminalId !== t))
       throw conflict();
     if (cmd.action === "status") {
@@ -269,7 +270,7 @@ export async function registerOperation(
         cmd.drawer,
         cmd.amount,
         t,
-        false,
+        await getAllowMultipleDrawerSessions(b),
         { parent: tx, requestId: cmd.key, openingDenominations: cmd.denominations ?? null },
       );
       shiftId = shift.id;

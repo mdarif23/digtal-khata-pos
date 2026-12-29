@@ -1,3 +1,5 @@
+import * as SecureStore from "expo-secure-store";
+import { rememberedTill } from "./rememberTill";
 import { openDatabaseSync } from "expo-sqlite";
 import { DeviceAccessDenied } from "@ezpos/pos-core";
 import { counts, countScope, type Product } from "./counts";
@@ -18,6 +20,7 @@ export type Branch = {
   branch: string;
   checkout?: boolean;
   canSetup?: boolean;
+  assignedTill?: number | null;
 };
 type Order = {
   invoice: string;
@@ -41,8 +44,12 @@ export type Overview = Branch & {
   inventory: boolean;
 };
 type Login = { email: string; password: string };
-export const branches = (login: Login) =>
-  request<Branch[]>("android/branches", login);
+const tillKey = "ezpos.last.till.v1";
+export async function branches(login: Login): Promise<Branch[]> {
+  const rows = await request<Branch[]>("android/branches", login);
+  const last = await SecureStore.getItemAsync(tillKey).catch(() => null);
+  return rows.map(b => ({ ...b, assignedTill: rememberedTill(last, server(), b) }));
+}
 
 let db: ReturnType<typeof openDatabaseSync> | undefined;
 export type Mode = "reader" | "setup" | { terminalId: number; code?: string };
@@ -112,6 +119,11 @@ export async function connect(choice?: {
     summary.locationId !== s.locationId
   )
     throw new DeviceAccessDenied("Branch changed. Sign in again.");
+  if (s.terminalId && !disconnected) {
+    const shortcut = JSON.stringify({ origin: server(), businessId: s.businessId, locationId: s.locationId, terminalId: s.terminalId });
+    if (await SecureStore.getItemAsync(tillKey).catch(() => null) !== shortcut)
+      await SecureStore.setItemAsync(tillKey, shortcut).catch(() => {});
+  }
   const scope = s.terminalId ? cashScope(server(), s) : countScope(server(), s);
   return {
     summary,

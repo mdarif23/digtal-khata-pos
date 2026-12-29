@@ -45,6 +45,36 @@ test("scoped recovery exposes only counters and protects the frozen cart",t=>{
   });
   } finally { journal.close(); }
 });
+test("rejected checkout keys stay retired across cart edits and a legacy profile restart",t=>{
+  const file=join(profile(t),"register.sqlite");
+  const key=order.payload.idempotencyKey;
+  const cart=[{id:1,quantity:2}],edited=[{id:4,quantity:1}];
+  const original=new Journal(file);
+  try {
+    original.freeze("a",order,cart);
+    original.sending("a",order.payload);
+    original.reject("a",key);
+    original.saveDraft("a",edited,key);
+    assert.deepEqual(original.read("a","cart"),{cart:edited,checkoutIdempotencyKey:null});
+    original.saveDraft("b",cart,key);
+    assert.equal(original.readDraft("b").checkoutIdempotencyKey,key);
+    // Simulate a checkpoint written by an older renderer after rejection.
+    original.cache("a","cart",{cart:edited,checkoutIdempotencyKey:key});
+  } finally { original.close(); }
+  const restored=new Journal(file);
+  try {
+    assert.deepEqual(restored.readDraft("a"),{cart:edited,checkoutIdempotencyKey:null});
+    restored.verifyFinish("a",key,false);
+    const next={...order,payload:{...order.payload,idempotencyKey:"sale-0002",items:[{variantId:4,quantity:1}]}};
+    restored.freeze("a",next,edited);
+    restored.sending("a",next.payload);
+    restored.saveDraft("a",cart,key);
+    assert.deepEqual(restored.pending("a"),next);
+    assert.deepEqual(restored.readDraft("a"),{cart:edited,checkoutIdempotencyKey:"sale-0002"});
+    restored.confirm("a","sale-0002",reply);
+    assert.equal(restored.summary().confirmed,1);
+  } finally { restored.close(); }
+});
 test("delivery stays recoverable until the exact fee and charge lines match",t=>{
   const file=join(profile(t),"register.sqlite");
   const journal=new Journal(file);

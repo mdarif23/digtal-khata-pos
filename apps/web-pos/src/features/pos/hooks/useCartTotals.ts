@@ -40,6 +40,7 @@ export interface CartTotalsView {
   promotions?: { applied: { id: number; name: string; amount: number }[]; total: number } | null;
   nearMisses?: { id: number; name: string; reason: string }[] | null;
   warnings?: QuoteTotals["warnings"] | null;
+  componentShortage?: string | undefined;
   marginProtection?: QuoteTotals["marginProtection"];
   prices?: QuoteTotals["prices"];
   quoteCurrent?: boolean;
@@ -190,6 +191,7 @@ export function useCartTotals(
     promotions: quoted.promotions ?? null,
     nearMisses: quoted.nearMisses ?? null,
     warnings: isCurrentQuote ? quoted.warnings ?? null : null,
+    componentShortage: isCurrentQuote ? quoted.componentShortage : undefined,
     marginProtection: isCurrentQuote ? quoted.marginProtection : undefined,
     prices: isCurrentQuote ? quoted.prices : undefined,
     quoteCurrent: isCurrentQuote,

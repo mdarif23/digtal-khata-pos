@@ -1,5 +1,5 @@
 import { CameraView, useCameraPermissions } from "expo-camera";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   View,
   Text,
@@ -7,10 +7,13 @@ import {
   ActivityIndicator,
   Modal,
   Keyboard,
+  AppState,
 } from "react-native";
 import { DeviceAccessDenied } from "@ezpos/pos-core";
 import type { Reader } from "../platform/client";
 import type { Product, Count } from "../platform/counts";
+import { inventoryRefresh } from "../platform/inventoryRefresh";
+import { RateLimited } from "../platform/syncThrottle";
 import { Button, Field, ui, teal } from "./ui";
 
 export default function Inventory({
@@ -32,10 +35,13 @@ export default function Inventory({
   const [permission, requestPermission] = useCameraPermissions();
   const [scanning, scan] = useState(false);
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [stale, setStale] = useState(false);
+  const [checked, setChecked] = useState<Date>();
+  const refresh = useMemo(() => inventoryRefresh(reader.search), [reader]);
   const active = useRef(0);
   const cameraOpen = useRef(false);
-  const last = useRef({ text: "", barcode: false });
+  const [last, setLast] = useState({ text: "", barcode: false, pages: 1 });
 
   function readDrafts() {
     try {
@@ -47,7 +53,7 @@ export default function Inventory({
   async function find(text: string, barcode = false, after = 0) {
     Keyboard.dismiss();
     const id = ++active.current;
-    last.current = { text, barcode };
+    setLast({ text, barcode, pages: after ? last.pages + 1 : 1 });
     setError("");
     setLoading(true);
     setMore(false);
@@ -58,12 +64,13 @@ export default function Inventory({
       if (id !== active.current) return;
       setList((old) => (after ? [...old, ...results.items] : results.items));
       setMore(results.more);
-      if (!results.items.length)
-        setError("No matching variant at this branch.");
+      setChecked(new Date());
+      setStale(false);
     } catch (e) {
+      if (e instanceof RateLimited) refresh.defer(e.delay);
       if (id !== active.current) return;
       if (e instanceof DeviceAccessDenied) onDenied();
-      else setError("Search unavailable. Retry online or review saved drafts.");
+      else setStale(true);
     } finally {
       if (id === active.current) setLoading(false);
     }
@@ -75,7 +82,27 @@ export default function Inventory({
       active.current++;
       cameraOpen.current = false;
     };
-  }, []);
+  }, [reader]);
+  useEffect(() => {
+    if (loading || product || scanning || query !== last.text) return;
+    const version = active.current;
+    return refresh.watch(
+      last,
+      () => version === active.current && !cameraOpen.current &&
+        AppState.currentState === "active",
+      (result) => {
+        setList(result.items);
+        setMore(result.more);
+        setChecked(new Date());
+        setStale(false);
+      },
+      (e) => {
+        if (e instanceof RateLimited) refresh.defer(e.delay);
+        if (e instanceof DeviceAccessDenied) onDenied();
+        else setStale(true);
+      },
+    );
+  }, [last, loading, product, scanning, query, refresh, onDenied]);
   async function startScan() {
     try {
       if (!permission?.granted) {
@@ -245,6 +272,15 @@ export default function Inventory({
       ) : null}
       <Text style={ui.heading}>Variants</Text>
       {loading ? <ActivityIndicator color={teal} /> : null}
+      {!loading && stale ? (
+        <Text style={ui.error}>
+          Stock unavailable. Quantities may be outdated. Retry online or review saved drafts.
+        </Text>
+      ) : !loading && checked ? (
+        <Text style={ui.detail}>
+          {list.length ? "Stock checked at " + checked.toLocaleTimeString() : "No matching variant at this branch."}
+        </Text>
+      ) : null}
       {list.map((item) => (
         <View key={item.id} style={[ui.card, ui.row]}>
           <View style={{ flex: 1 }}>
@@ -271,8 +307,8 @@ export default function Inventory({
           title="Load more"
           onPress={() =>
             find(
-              last.current.text,
-              last.current.barcode,
+              last.text,
+              last.barcode,
               list[list.length - 1].id,
             )
           }

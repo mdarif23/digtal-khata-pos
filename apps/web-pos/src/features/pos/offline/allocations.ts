@@ -47,6 +47,56 @@ const bucket = (scope: string, id: number) => scope + "/v/" + (id % 256);
 const bucketRange = (scope: string) => IDBKeyRange.bound(scope + "/v/", scope + "/v/\uffff");
 type Bucket = Pick<GrantsBlob, "scope" | "allocations">;
 
+// Separate from replaceable snapshots. A new profile or a cleared IndexedDB
+// must never speak for the browser that may still have unsent payments.
+const ownerKey = (scope: string, target: string) => "grant-owner/" + scope + "/" + target;
+type GrantOwner = { scope: string; id: string; drainedThrough: number };
+
+async function inspectQueue(scope: string, target: string) {
+  const db = await openDb();
+  return new Promise<{browserCacheId:string; drainedThrough?:number}>((resolve,reject) => {
+    // Serialize this checkpoint with reserveOfflineSale across all tabs. Check
+    // every cashier's outbox, including legacy, failed and in-flight entries.
+    const tx = db.transaction([STORE_GRANTS, STORE_OUTBOX], "readwrite");
+    const grants = tx.objectStore(STORE_GRANTS);
+    const key = ownerKey(scope,target);
+    const previous = grants.get(key);
+    const queue = tx.objectStore(STORE_OUTBOX);
+    const total = queue.count();
+    const synced = queue.index("status").count("synced");
+    let report: {browserCacheId:string; drainedThrough?:number};
+    tx.onabort = () => reject(tx.error ?? new Error("Could not verify the offline queue."));
+    tx.oncomplete = () => resolve(report);
+    synced.onsuccess = () => {
+      const owner: GrantOwner = previous.result ?? {scope:key,id:crypto.randomUUID(),drainedThrough:0};
+      report = {browserCacheId:owner.id};
+      if (total.result === synced.result) {
+        // A clock rollback after this transaction cannot make an expired
+        // allowance spendable again, even if the server reply is lost.
+        owner.drainedThrough = Math.max(owner.drainedThrough,Date.now());
+        report.drainedThrough = owner.drainedThrough;
+      }
+      grants.put(owner);
+    };
+  });
+}
+
+// This check must work even if the catalog is empty, filtered, or no longer
+// includes the expired products. Do not create a new owner for a missing cache.
+export async function releaseExpiredReservations() {
+  const scope = registerScope("grants");
+  const target = destination();
+  if (getBoundTerminalId() === null || getActiveLocationId() === null) return;
+  const owner = await idbGet<GrantOwner>(STORE_GRANTS, ownerKey(scope, target));
+  if (!owner?.id) return;
+  const checkpoint = await inspectQueue(scope, target);
+  if (!checkpoint.drainedThrough || checkpoint.browserCacheId !== owner.id ||
+      registerScope("grants") !== scope || destination() !== target) return;
+  await axios.post("/offline/allocations", {
+    variantIds: [], requestedOnly: true, releaseExpiredOnly: true, ...checkpoint,
+  }, { timeout: 5000 });
+}
+
 function writeBuckets(store: IDBObjectStore, scope: string, rows: GrantAllocation[]) {
   const groups = new Map<string, GrantAllocation[]>();
   for (const grant of rows) {
@@ -71,14 +121,15 @@ export async function prepareOffline(variantIds: number[]): Promise<GrantAllocat
   if (getBoundTerminalId() === null || getActiveLocationId() === null) return [];
   const target = destination();
   const before = await idbGet<GrantsBlob>(STORE_GRANTS, scope);
+  const checkpoint = await inspectQueue(scope, target);
   // Build a replacement in memory. Interrupted refreshes never overwrite
   // a usable cache with just the first page or replenish a pending sale.
   const byVariant = new Map<number, GrantAllocation>();
   for (let start = 0; start < unique.length; start += 2000) {
     const variantIds = unique.slice(start, start + 2000);
-    if (scope !== registerScope("grants")) return [];
+    if (target !== destination() || scope !== registerScope("grants")) return [];
     const res = await axios.post<{ data: GrantAllocation[] }>("/offline/allocations", {
-      variantIds, requestedOnly: true,
+      variantIds, requestedOnly: true, ...checkpoint,
     });
     const requested = new Set(variantIds);
     for (const grant of res.data.data) {
@@ -122,10 +173,14 @@ export async function getGrants(variantId?: number): Promise<GrantAllocation[]> 
     const store = tx.objectStore(STORE_GRANTS);
     const header = store.get(scope);
     const groups = store.getAll(variantId === undefined ? bucketRange(scope) : bucket(scope, variantId));
+    const owner = store.get(ownerKey(scope, destination()));
     tx.onabort = () => reject(tx.error ?? new Error("Could not read offline allowances."));
-    tx.oncomplete = () => resolve(header.result?.destination !== destination() ? [] : header.result?.sharded
-      ? (groups.result as Bucket[]).flatMap(g => g.allocations)
-      : header.result?.allocations ?? []);
+    tx.oncomplete = () => {
+      const rows: GrantAllocation[] = header.result?.destination !== destination() ? [] : header.result?.sharded
+        ? (groups.result as Bucket[]).flatMap(g => g.allocations)
+        : header.result?.allocations ?? [];
+      resolve(rows.filter(row => Date.parse(row.expiresAt) > (owner.result?.drainedThrough ?? 0)));
+    };
   });
   if (scope !== registerScope("grants")) return [];
   const now = Date.now();
@@ -227,6 +282,7 @@ export async function reserveOfflineSale(entry: OutboxEntry, demand: OfflineDema
     const existing = outbox.get(entry.clientSaleId);
     const keys = new Set(demand.map(item => bucket(scope, item.variantId)));
     const groups = [...keys].map(key => grants.get(key));
+    const owner = grants.get(ownerKey(scope, destination()));
     const request = grants.get(scope);
     let reason: unknown;
     tx.oncomplete = () => resolve();
@@ -242,7 +298,8 @@ export async function reserveOfflineSale(entry: OutboxEntry, demand: OfflineDema
         const rows = blob?.sharded
           ? groups.flatMap(group => (group.result as Bucket | undefined)?.allocations ?? [])
           : blob?.allocations ?? [];
-        const allocations = debitGrants(rows, demand, Date.now(), onStoreServer());
+        const now = Math.max(Date.now(), owner.result?.drainedThrough ?? 0);
+        const allocations = debitGrants(rows, demand, now, onStoreServer());
         if (blob?.sharded) writeBuckets(grants, scope, allocations);
         grants.put({ ...blob, scope, allocations: blob?.sharded ? [] : allocations, revision: crypto.randomUUID() });
         outbox.add(entry);

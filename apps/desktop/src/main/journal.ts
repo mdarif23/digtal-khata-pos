@@ -78,10 +78,22 @@ export class Journal {
     }
     return status;
   }
+  // Older renderers could checkpoint the rejected key again on a cart edit.
+  // Only a durable rejection for this cashier proves the key can be retired.
+  private draftKey(scope:string,id:string|null){
+    if (typeof id !== "string") return id;
+    const rejected=this.db.prepare("SELECT 1 FROM operations WHERE scope=? AND id=? AND state='rejected'").get(scope,id);
+    return rejected ? null : id;
+  }
+  readDraft(scope:string){
+    const draft=this.read(scope,"cart");
+    if (draft) draft.checkoutIdempotencyKey=this.draftKey(scope,draft.checkoutIdempotencyKey);
+    return draft;
+  }
   saveDraft(scope:string,cart:unknown[],checkoutIdempotencyKey:string|null){
     // A later renderer notification cannot replace a frozen payment basket.
     if(this.pending(scope)||this.read(scope,"trade-history")?.pending)return;
-    this.cache(scope,"cart",{cart,checkoutIdempotencyKey});
+    this.cache(scope,"cart",{cart,checkoutIdempotencyKey:this.draftKey(scope,checkoutIdempotencyKey)});
   }
   offlineStorage() {
     return {

@@ -203,6 +203,106 @@ describe("offline terminals (Phase 3)", { skip: !runIntegration, concurrency: 1 
     assert.equal(bound.json.data.policies.offlineAllocationTtlHours, 24);
   });
 
+  it("releases expired browser stock only on an acknowledged drain from its own cache", async () => {
+    const variant = await createProduct("Drain check",60,12,"none");
+    const owner = "34c4efef-5a08-4b06-a423-fab9ff480d88";
+    const other = "34c4efef-5a08-4b06-a423-fab9ff480d89";
+    async function refresh(browserCacheId:string,drainedThrough?:number) {
+      const response = await api("POST","/api/offline/allocations",{
+        variantIds:[variant], requestedOnly:true, browserCacheId, drainedThrough,
+      },{"X-Terminal-Id":String(terminalA)});
+      assert.equal(response.status,200,JSON.stringify(response.json));
+      return response.json.data;
+    }
+    const balance = async () => (await dbClient.query(
+      "SELECT quantity,browser_held_quantity(id) held FROM inventory_stock WHERE variant_id=$1",[variant])).rows[0];
+    assert.equal((await refresh(owner))[0].remainingQty,3);
+    assert.deepEqual(await refresh(other,Date.now()),[]);
+    assert.equal((await refresh(owner,Date.now()))[0].remainingQty,3);
+    const grant = (await dbClient.query(`UPDATE offline_allocations SET expires_at=now()-interval '1 second'
+      WHERE terminal_id=$1 AND variant_id=$2 RETURNING id`,[terminalA,variant])).rows[0].id;
+    assert.deepEqual(await refresh(owner),[]); // queue not drained
+    assert.deepEqual(await refresh(owner,Date.now()-60_000),[]);
+    assert.deepEqual(await refresh(other,Date.now()),[]);
+    const conflict = (await dbClient.query(`INSERT INTO sync_conflicts
+      (business_id,terminal_id,op_id,op_type,reason,message) VALUES($1,$2,'drain-check','sale.create','stock','Pending review') RETURNING id`,
+      [businessId,terminalA])).rows[0].id;
+    assert.deepEqual(await refresh(owner,Date.now()),[]);
+    assert.deepEqual(await balance(),{quantity:12,held:3});
+    await dbClient.query("UPDATE sync_conflicts SET status='resolved_discarded' WHERE id=$1",[conflict]);
+    assert.deepEqual(await refresh(owner,Date.now()),[]);
+    assert.deepEqual(await balance(),{quantity:12,held:0});
+    assert.equal((await dbClient.query("SELECT status FROM offline_allocations WHERE id=$1",[grant])).rows[0].status,"released");
+    const audit = await dbClient.query(`SELECT metadata FROM audit_log WHERE business_id=$1
+      AND entity_id=$2 AND action='offline.expired_allocations_released'`,[businessId,terminalA]);
+    assert.deepEqual(audit.rows,[{metadata:{allocationIds:[grant]}}]);
+    assert.equal((await refresh(owner,Date.now()))[0].remainingQty,3);
+  });
+
+  it("releases expired browser holds without requesting products and without granting replacements", async () => {
+    const owner = "1f14fd22-5034-4cbb-b80b-4bec42fb00c9";
+    const other = "67f63698-8df3-4bcb-a499-12020886c603";
+    const item = await createProduct("Out of catalog", 60, 8, "none");
+    const current = await createProduct("Fresh grant", 60, 8, "none");
+    const legacy = await createProduct("Unverified hold", 60, 2, "none");
+    const post = (body: object, terminal = terminalA) =>
+      api("POST", "/api/offline/allocations", body, { "X-Terminal-Id": String(terminal) });
+    const grant = await post({ requestedOnly: true, variantIds: [item, current], browserCacheId: owner });
+    assert.equal(grant.status, 200);
+    const expiry = async () => (await dbClient.query(
+      "SELECT expires_at::text AS deadline FROM offline_allocations WHERE terminal_id=$1 AND variant_id=$2",
+      [terminalA, current])).rows[0].deadline;
+    const originalDeadline = await expiry();
+    await post({ requestedOnly: true, variantIds: [current], browserCacheId: owner });
+    assert.equal(await expiry(), originalDeadline);
+    await post({ variantIds: [legacy] });
+    // Preparing the same item must not assign a legacy hold to a fresh profile.
+    await post({ requestedOnly: true, variantIds: [legacy], browserCacheId: owner });
+    await dbClient.query(`UPDATE offline_allocations SET expires_at=now()-interval '1 second'
+      WHERE terminal_id=$1 AND variant_id IN ($2,$3)`, [terminalA, item, legacy]);
+    const check = { variantIds: [], requestedOnly: true, browserCacheId: owner,
+      releaseExpiredOnly: true, drainedThrough: Date.now() };
+    const balance = async () => (await dbClient.query(`SELECT quantity,browser_held_quantity(id) held
+      FROM inventory_stock WHERE variant_id IN ($1,$2,$3) ORDER BY variant_id`, [item, current, legacy])).rows;
+    assert.equal((await post({ ...check, drainedThrough: undefined })).status, 400);
+    assert.equal((await post({ ...check, variantIds: [item] })).status, 400);
+    assert.equal((await post({ ...check, browserCacheId: other })).json.data.released, 0);
+    assert.equal((await post(check, terminalB)).json.data.released, 0);
+    assert.equal((await post({ ...check, drainedThrough: Date.now()-60000 })).json.data.released, 0);
+    const conflict = (await dbClient.query(`INSERT INTO sync_conflicts
+      (business_id,terminal_id,op_id,op_type,reason,message) VALUES($1,$2,'empty-catalog','sale.create','stock','Review') RETURNING id`,
+      [businessId, terminalA])).rows[0].id;
+    assert.equal((await post(check)).json.data.released, 0);
+    assert.deepEqual(await balance(), [{quantity:8,held:2},{quantity:8,held:2},{quantity:2,held:2}]);
+    await dbClient.query("UPDATE sync_conflicts SET status='resolved_discarded' WHERE id=$1",[conflict]);
+    const concurrent = await Promise.all([post(check), post(check)]);
+    assert.deepEqual(concurrent.map(r => r.json.data.released).sort(), [0,1]);
+    assert.equal((await post(check)).json.data.released, 0);
+    assert.deepEqual(await balance(), [{quantity:8,held:0},{quantity:8,held:2},{quantity:2,held:2}]);
+    const audits = await dbClient.query(`SELECT 1 FROM audit_log l JOIN offline_allocations a
+      ON l.metadata->'allocationIds' @> jsonb_build_array(a.id)
+      WHERE l.business_id=$1 AND l.entity_id=$2 AND l.action='offline.expired_allocations_released'
+      AND a.variant_id=$3 AND a.status='released'`, [businessId, terminalA, item]);
+    assert.equal(audits.rowCount, 1);
+  });
+
+  it("records the owner when an empty legacy row first reserves stock for a browser", async () => {
+    const item = await createProduct("First reservation", 60, 8, "none");
+    const headers = { "X-Terminal-Id": String(terminalA) };
+    const owner = "079cc903-243a-4131-9049-fd72fae46f40";
+    await dbClient.query(`INSERT INTO offline_allocations
+      (business_id,location_id,terminal_id,variant_id,allocated_qty,expires_at)
+      VALUES ($1,$2,$3,$4,0,now()-interval '1 hour')`, [businessId, mainLocationId, terminalA, item]);
+    const request = { variantIds:[item], requestedOnly:true, browserCacheId:owner };
+    assert.deepEqual((await api("POST", "/api/offline/allocations", request, headers)).json.data, []);
+    const grant = await api("POST", "/api/offline/allocations",
+      { ...request, drainedThrough:Date.now() }, headers);
+    assert.equal(grant.json.data[0].remainingQty, 2);
+    const row = await dbClient.query("SELECT browser_cache_id FROM offline_allocations WHERE terminal_id=$1 AND variant_id=$2",
+      [terminalA, item]);
+    assert.equal(row.rows[0].browser_cache_id, owner);
+  });
+
   it("grants disjoint allowances to two offline terminals", async () => {
     const grantA = await api(
       "POST",
@@ -372,6 +472,10 @@ describe("offline terminals (Phase 3)", { skip: !runIntegration, concurrency: 1 
     })});
     const original=sale("on-time-"+variant,new Date().toISOString());
     await dbClient.query("UPDATE offline_allocations SET expires_at=clock_timestamp() WHERE variant_id=$1",[variant]);
+    // A new empty cache has no authority over a legacy client's hold.
+    await api("POST","/api/offline/allocations",{variantIds:[variant],requestedOnly:true,
+      browserCacheId:"34c4efef-5a08-4b06-a423-fab9ff480d88",drainedThrough:Date.now()},
+      {"X-Terminal-Id":String(terminalA)});
     assert.equal((await grant(terminalA)).json.data.some((g:any)=>g.variantId===variant),false);
     assert.equal((await grant(terminalB)).json.data.find((g:any)=>g.variantId===variant).remainingQty,0);
     for(const terminal of [terminalA,terminalB]){

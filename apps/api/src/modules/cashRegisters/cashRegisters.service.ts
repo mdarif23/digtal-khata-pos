@@ -465,7 +465,7 @@ export async function openSession(
         "This register already has an open session. Close it first.",
       );
     }
-    const [userOpen] = await tx
+    const userShifts = await tx
       .select({ id: registerSessions.id, terminalId: registerSessions.terminalId })
       .from(registerSessions)
       .where(
@@ -476,20 +476,14 @@ export async function openSession(
         ),
       )
       .for("update", { of: registerSessions });
-    if (userOpen) {
-      // The business policy (pos_settings.allow_multiple_drawer_sessions)
-      // may let one cashier run two counters — but only on DIFFERENT
-      // terminals; a second terminal-less session stays blocked for
-      // everyone (NULLS NOT DISTINCT enforces the same rule at the DB).
-      if (
-        !allowMultipleSessions ||
-        userOpen.terminalId === null ||
-        userOpen.terminalId === terminalId
-      ) {
-        throw new ConflictError(
-          "You already have an open register session. Close it first.",
-        );
-      }
+    // All open shifts must be on distinct, explicitly assigned terminals.
+    if (userShifts.some(other =>
+      !allowMultipleSessions || terminalId === null ||
+      other.terminalId === null || other.terminalId === terminalId
+    )) {
+      throw new ConflictError(
+        "You already have an open register session. Close it first.",
+      );
     }
 
     const [session] = await tx
@@ -563,18 +557,20 @@ export async function openSession(
 export async function getCurrentSession(
   businessId: number,
   userId: number,
-  options: { includeCloseWindow?: boolean } = {},
+  options: { terminalId: number | null; includeCloseWindow?: boolean },
 ): Promise<SessionSummary | null> {
-  const [row] = await sessionBaseQuery()
+  // Legacy callers without a counter may inspect one unambiguous shift only.
+  const [row, second] = await sessionBaseQuery()
     .where(
       and(
         eq(registerSessions.businessId, businessId),
         eq(registerSessions.userId, userId),
+        options.terminalId === null ? undefined : eq(registerSessions.terminalId, options.terminalId),
         eq(registerSessions.status, "open"),
       ),
     )
-    .limit(1);
-  if (!row) return null;
+    .limit(2);
+  if (!row || second) return null;
   const policy = await getRegisterReconciliationPolicy(businessId);
   const expected = policy?.blindClose ? undefined : await computeExpectedCash(
     db,
@@ -1841,8 +1837,10 @@ export async function findOpenSessionForAttribution(
     if (terminalSession && terminalSession.registerLocationId === locationId) {
       return { id: terminalSession.id };
     }
+    // Never post this counter’s cash to the cashier’s other till.
+    return null;
   }
-  const [session] = await tx
+  const [session, another] = await tx
     .select({
       id: registerSessions.id,
       registerLocationId: registers.locationId,
@@ -1861,7 +1859,7 @@ export async function findOpenSessionForAttribution(
       ),
     )
     .for("update", { of: registerSessions });
-  if (!session || session.registerLocationId !== locationId) {
+  if (another || !session || session.registerLocationId !== locationId) {
     return null;
   }
   return { id: session.id };

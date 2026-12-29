@@ -182,7 +182,7 @@ async function start() {
     } catch { return Response.json({message:"Reconnect to the original register. Check the original receipt before retrying."},{status:503}); }
   });
   win=new BrowserWindow({show:false,width:1380,height:900,minWidth:980,minHeight:680,backgroundColor:"#f6f8f7",
-    webPreferences:{preload:join(__dirname,"preload.cjs"),sandbox:true,contextIsolation:true,nodeIntegration:false,
+    webPreferences:{preload:join(__dirname,"preload.cjs"),backgroundThrottling:false,sandbox:true,contextIsolation:true,nodeIntegration:false,
       webSecurity:true,devTools:!app.isPackaged,partition:""}});
   win.webContents.setWindowOpenHandler(()=>({action:"deny"}));
   win.webContents.on("will-navigate",(event,url)=>{
@@ -244,7 +244,7 @@ async function start() {
   handle("login",setup,enter);
   handle("resume",setup,()=>enter());
   handle("lock",pos,lock);
-  handle("draft",pos,()=>db.read(register.scope,"cart"));
+  handle("draft",pos,()=>db.readDraft(register.scope));
   handle("recovery",pos,()=>db.recovery(register.scope));
   const saveCart=(cart:unknown,key:unknown)=>db.saveDraft(register.scope,
     z.array(z.unknown()).max(1000).parse(cart),z.string().max(128).nullable().parse(key));

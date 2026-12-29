@@ -360,7 +360,39 @@ describe("Phase 13 internal pilot", { skip: !requested, concurrency: 1 }, () => 
     return { ...shopInfo, approve, pause, path, auth, call, request, drawer, shiftId, basket };
   }
 
-  it("Android, Windows and web checkout replay safely and compete for the last unit", async (t) => {
+  it("Android refuses a cash quote for reserved or expired components and recovers without a sale", async (t) => {
+    await enableLabPhones(t);
+    const { businessId, locationId, variantId, stock, call, request, shiftId } = await phone("Component check", 2);
+    const { rows: [pack] } = await sql.query(`WITH p AS (
+      INSERT INTO products(business_id,name,status) VALUES($1,'Tea pack','active') RETURNING id)
+      INSERT INTO product_variants(business_id,product_id,sku,status,selling_price)
+      SELECT $1,id,'pack-'||id,'active',200 FROM p RETURNING id`, [businessId]);
+    await sql.query(`INSERT INTO bom_components(business_id,parent_variant_id,component_variant_id,quantity,waste_percent)
+      VALUES($1,$2,$3,1,25)`, [businessId, pack.id, variantId]);
+    const { rows: [hold] } = await sql.query(`WITH terminal AS (
+      INSERT INTO pos_terminals(business_id,location_id,name) VALUES($1,$2,'Browser hold') RETURNING id)
+      INSERT INTO offline_allocations(business_id,location_id,terminal_id,variant_id,allocated_qty,expires_at)
+      SELECT $1,$2,id,$3,1,now()+interval '1 hour' FROM terminal RETURNING id`, [businessId, locationId, variantId]);
+    const cart = { shiftId, customerId: null, items: [{ variantId: pack.id, quantity: 1, uomConversionId: null }] };
+    const held = await request("quote", cart);
+    assert.equal(held.status, 409);
+    assert.equal(held.data.code, "COMPONENT_STOCK_SHORTAGE");
+    assert.match(held.data.message, /Pilot tea.*Need 1\.25, available 1.*reservations/);
+    await sql.query("UPDATE offline_allocations SET status='released' WHERE id=$1", [hold.id]);
+    await sql.query("UPDATE inventory_batches SET expiry_date=current_date-2 WHERE variant_id=$1", [variantId]);
+    const expired = await request("quote", cart);
+    assert.equal(expired.status, 409);
+    assert.equal(expired.data.code, "COMPONENT_STOCK_SHORTAGE");
+    assert.match(expired.data.message, /Pilot tea.*available 0.*expiry/);
+    await sql.query("UPDATE inventory_batches SET expiry_date=null WHERE variant_id=$1", [variantId]);
+    assert.equal((await call("quote", cart)).total, 200);
+    assert.deepEqual(await stock(), { units: 2, reserved: 0 });
+    assert.equal((await call("close", { shiftId, counted: 0, key: randomUUID() })).difference, 0);
+  });
+
+  for (const sharedOwner of [false, true]) {
+  it("Android, Windows and web checkout replay safely and compete for the last unit" +
+    (sharedOwner ? " with one cashier on both native tills" : ""), async (t) => {
     const env = await enableLabPhones(t);
     const previous = env.windowsPilot;
     t.after(() => { Object.assign(env, { windowsPilot: previous }); });
@@ -373,8 +405,10 @@ describe("Phase 13 internal pilot", { skip: !requested, concurrency: 1 }, () => 
     const { ok, api, businessId, locationId, variantId, stock, call, basket, shiftId } = phoneTill;
     const role = (await sql.query("SELECT id FROM roles WHERE business_id=$1 AND slug='cashier'", [businessId])).rows[0].id;
     async function counter(platform: "windows" | "web") {
-      const credentials = { email: randomUUID() + "@example.test", password: phoneTill.login.password };
-      await ok("users", { ...credentials, fullName: platform + " cashier", roleIds: [role], locationIds: [locationId] });
+      const sameCashier = sharedOwner && platform === "windows";
+      const credentials = sameCashier ? phoneTill.login :
+        { email: randomUUID() + "@example.test", password: phoneTill.login.password };
+      if (!sameCashier) await ok("users", { ...credentials, fullName: platform + " cashier", roleIds: [role], locationIds: [locationId] });
       const terminalId = (await ok("terminals", { name: platform + " register" })).id;
       const drawer = (await ok("registers", { name: platform + " drawer" })).id;
       const auth = platform === "windows"
@@ -385,7 +419,15 @@ describe("Phase 13 internal pilot", { skip: !requested, concurrency: 1 }, () => 
           })
         : await ok("auth/login", credentials);
       const station = { Authorization: "Bearer " + auth.accessToken, "X-Terminal-Id": String(terminalId) };
+      if (sameCashier) {
+        assert.equal((await api("registers/" + drawer + "/open", { openingCash: 0 }, station)).status, 409);
+        await sql.query(
+          "INSERT INTO pos_settings (business_id,allow_multiple_drawer_sessions) VALUES ($1,true) " +
+          "ON CONFLICT (business_id) DO UPDATE SET allow_multiple_drawer_sessions=true", [businessId]);
+      }
       const shift = (await ok("registers/" + drawer + "/open", { openingCash: 0 }, station)).id;
+      assert.equal((await ok("sessions/current", undefined, station)).id, shift);
+      assert.equal((await call("till")).shift.id, shiftId);
       const headers = { ...station, "X-Register-Session-Id": String(shift) };
       return {
         shift,
@@ -472,6 +514,8 @@ describe("Phase 13 internal pilot", { skip: !requested, concurrency: 1 }, () => 
     assert.deepEqual(rows[0], {lines:units, invoices:units, terminals:3, paid:100*units, cash:100*units, units, balanced:3});
     if (rounds) t.diagnostic(JSON.stringify({rounds, ...rows[0], lastUnitWinners: accepted.filter(Boolean).length}));
   });
+
+  }
 
   it("phone only: disconnect, preserve a cash basket, recover after a write pause and close", async (t) => {
     const env = await enableLabPhones(t);

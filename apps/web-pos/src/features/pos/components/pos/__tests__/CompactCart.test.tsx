@@ -87,3 +87,30 @@ it("keeps customer details, item pricing and coupon controls reachable with tota
   expect(screen.getByText("Total due")).toBeVisible();
   expect(screen.getByRole("button", { name: "Charge" })).toBeVisible();
 });
+
+it("warns about a missing component before payment and allows a stock recheck without clearing the cart", async () => {
+  const user = userEvent.setup();
+  const retryQuote = vi.fn();
+  const warning = "Insufficient stock for component batch. Need 1, available 0. Check stock reservations.";
+  useCartStore.setState({ cart: [{
+    id: 1, name: "Pack", quantity: 1, trackingType: "none", variants: [{ id: 1, quantity: 10, sellingPrice: 300 }],
+  }] as ReturnType<typeof useCartStore.getState>["cart"] });
+  function Checkout({ short }: { short: boolean }) {
+    const form = useForm<CartSchemaType>();
+    const totals: CartTotalsView = {
+      itemsBase: 300, itemDiscount: 0, itemsTotal: 300, cartDiscountAmount: 0,
+      afterDiscount: 300, vatPercent: 0, vat: 0, charges: [], chargesTotal: 0,
+      finalTotal: 300, retryQuote, componentShortage: short ? warning : undefined,
+    };
+    return <CartCalculation form={form} totals={totals} isPaymentDialogOpen={false} setIsPaymentDialogOpen={vi.fn()} />;
+  }
+  const view = render(<Checkout short />);
+  expect(screen.getByRole("alert")).toHaveTextContent(warning);
+  expect(screen.getByRole("button", { name: "Charge" })).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "Recheck stock" }));
+  expect(retryQuote).toHaveBeenCalledOnce();
+  view.rerender(<Checkout short={false} />);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("button", { name: "Charge" })).toBeEnabled();
+  expect(useCartStore.getState().cart).toHaveLength(1);
+});

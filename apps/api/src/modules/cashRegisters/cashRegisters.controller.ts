@@ -197,7 +197,7 @@ export async function postRegisterOpen(req: Request, res: Response) {
 export async function getCurrentSessionHandler(req: Request, res: Response) {
   try {
     const { userId } = actor(req);
-    const data = await getCurrentSession(getBusinessId(req), userId);
+    const data = await getCurrentSession(getBusinessId(req), userId, { terminalId: req.desktop?.terminalId ?? getTerminalId(req) });
     return res.status(200).json({ success: true, data });
   } catch (err: unknown) {
     return sendSafeError(res, err, "Unable to load your register session.");

@@ -1,3 +1,4 @@
+import { watchStock } from "./stockRefresh.js";
 import { WindowsRecovery } from "../components/pos/WindowsRecovery.js";
 import { useDesktopDraft } from "../offline/desktopDraft.js";
 import { WindowsCustomer } from "../components/pos/WindowsCustomer";
@@ -305,6 +306,10 @@ function Pos() {
   const cartValue = useCartStore((state) => state.cart);
   const cfdDisplayIds = useCfdDisplayIds();
   const totals = useCartTotals(form);
+  // F6 or a fast tap can open the dialog before the debounced quote returns.
+  useEffect(() => {
+    if (totals.componentShortage && isPaymentDialogOpen) setIsPaymentDialogOpen(false);
+  }, [totals.componentShortage, isPaymentDialogOpen]);
   function cartReadyForPayment() {
     if (!pendingScan.current?.() && cart === useCartStore.getState().cart) return true;
     toast.add({ type: "warning", title: "Wait for scanning to finish and check the cart before payment." });
@@ -313,7 +318,8 @@ function Pos() {
   async function togglePayment(next: React.SetStateAction<boolean>) {
     const open = typeof next === "function" ? next(isPaymentDialogOpen) : next;
     if (!open) return setIsPaymentDialogOpen(false);
-    if (conflict) { toast.add({ type: "warning", title: conflict.message }); return; }
+    const blocked = conflict?.message || totals.componentShortage;
+    if (blocked) { toast.add({ type: "warning", title: blocked }); return; }
     if (storageBlocked || cardCheckoutId || pendingCheckout || checkoutInFlight.current) return;
     if (!cartReadyForPayment()) return;
     if (window.ezposDesktop) {
@@ -476,7 +482,7 @@ function Pos() {
   async function onSubmit(
     ...args: Parameters<typeof submitCheckout>
   ) {
-    if (checkoutInFlight.current || storageBlocked || conflict) return;
+    if (checkoutInFlight.current || storageBlocked || conflict || totals.componentShortage) return;
     checkoutInFlight.current = true;
     try {
       const started = await withSender(recoveryScope, async () => {
@@ -708,7 +714,6 @@ function Pos() {
     } catch (error) {
       const status = isAxiosError(error) ? error.response?.status : undefined;
       if (rejectedCheckout(status, false)) {
-        if (checkoutMode() !== "shared") await writeCheckout(record, "rejected");
         setCheckoutStatus("rejected");
         const message = shortageMessage(error, cart, bn);
         if (message && session().scope === recoveryScope) {
@@ -766,19 +771,12 @@ function Pos() {
         isPaymentDialogOpen || isSuccessDialogOpen || cardCheckoutId || refreshingStock) return;
     const refresh = () => {
       const key = productKeys.catalog();
-      if (document.visibilityState !== "visible" || checkoutInFlight.current ||
+      if (checkoutInFlight.current ||
           useCartStore.getState().cart.length || session().scope !== recoveryScope ||
           queryClient.isFetching({queryKey: key})) return;
-      void queryClient.invalidateQueries({queryKey: key, type: "active"});
+      void queryClient.invalidateQueries({queryKey: key, type: "active"}, {cancelRefetch: false});
     };
-    const timer = window.setInterval(refresh, 20000);
-    document.addEventListener("visibilitychange", refresh);
-    window.addEventListener("online", refresh);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", refresh);
-      window.removeEventListener("online", refresh);
-    };
+    return watchStock(!!window.ezposDesktop, refresh);
   }, [online, cart.length, pendingCheckout, storageBlocked, counterOpen, isPaymentDialogOpen,
       isSuccessDialogOpen, cardCheckoutId, refreshingStock, recoveryScope]);
   const getWorkflow = (counter=false)=>browserCheckout({

@@ -289,6 +289,7 @@ export async function reserve(header: string | undefined, input: unknown, platfo
         SET allocated_qty=offline_allocations.allocated_qty+excluded.allocated_qty,
           expires_at=greatest(offline_allocations.expires_at,excluded.expires_at),updated_at=now()
         WHERE offline_allocations.business_id=${b} AND offline_allocations.location_id=${l}
+          AND offline_allocations.browser_cache_id IS NULL
           AND offline_allocations.allocated_qty>=offline_allocations.consumed_qty`);
       if (!change.rowCount) throw stockMismatch();
     }

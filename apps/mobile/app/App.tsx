@@ -214,6 +214,10 @@ export default function App() {
                   />
                 </View>
               ) : null}
+              {reader.drafts && <Text style={ui.detail}>
+                {bn ? "বিক্রি করতে সাইন আউট করুন। আবার সাইন ইন করে ফোন রেজিস্টার বেছে নিন।"
+                    : "Overview is for viewing stock. To sell, sign out and choose phone checkout when you sign in."}
+              </Text>}
               {stock && reader.drafts ? (
                 <Inventory
                   reader={reader}
@@ -241,19 +245,26 @@ export default function App() {
                   <Text style={ui.label}>
                     {b.business} · #{b.businessId}
                   </Text>
+                  {b.checkout && b.assignedTill ? (
+                    <Button
+                      title={(bn ? "বিক্রি করুন · কাউন্টার #" : "Sell on this phone · Counter #") + b.assignedTill}
+                      onPress={() => verify(b, { terminalId: b.assignedTill! })}
+                    />
+                  ) : null}
                   <Button
+                    quiet={!!b.checkout}
                     title={
                       b.branch +
                       " · #" +
                       b.locationId +
-                      (bn ? " · তথ্য" : " · Overview")
+                      (bn ? " · শুধু তথ্য দেখুন" : " · Overview (view only)")
                     }
                     onPress={() => verify(b)}
                   />
                   {b.checkout ? (
                     <Button
-                      quiet
-                      title={bn ? "ফোন রেজিস্টার" : "Phone register"}
+                      quiet={!!b.assignedTill}
+                      title={b.assignedTill ? (bn ? "রেজিস্টার সেটিংস" : "Register setup") : (bn ? "ফোনে বিক্রি করুন" : "Phone register · Sell here")}
                       onPress={() => {
                         setPairing(b);
                         setCode("");

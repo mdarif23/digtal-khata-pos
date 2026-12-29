@@ -1,3 +1,4 @@
+import { getAllowMultipleDrawerSessions } from "../posSettings/posSettings.service.js";
 import { checkInstalledLines, advancedEnabled, nativeQuantity, nativeOverride, checkPricing, nativeCoupon, nativeDiscount, pricingEnabled } from "../pricing/registerPricing.js";
 import { registerBundles } from "../pricing/registerBundles.js";
 import { registerCustomer } from "./registerCustomer.js";
@@ -146,7 +147,7 @@ export async function till(
 }
 type Till = Awaited<ReturnType<typeof till>>;
 export async function current(s: Till) {
-  const shift = await getCurrentSession(s.businessId, s.userId, { includeCloseWindow: true });
+  const shift = await getCurrentSession(s.businessId, s.userId, { terminalId: s.terminalId, includeCloseWindow: true });
   if (
     shift &&
     (shift.terminalId !== s.terminalId || shift.locationId !== s.locationId)
@@ -209,7 +210,7 @@ export async function open(header: string | undefined, input: unknown) {
     drawer,
     amount,
     s.terminalId,
-    false,
+    await getAllowMultipleDrawerSessions(s.businessId),
     { openingDenominations: denominations ?? null },
   );
 }
@@ -479,6 +480,7 @@ export async function quote(header: string | undefined, input: unknown) {
     undefined,
     true,
   );
+  if (totals.componentShortage) throw new ConflictError(totals.componentShortage, "COMPONENT_STOCK_SHORTAGE");
   if (totals.couponError) throw new BadRequestError(totals.couponError);
   if (
     !totals.installedLines ||
