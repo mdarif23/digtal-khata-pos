@@ -17,7 +17,7 @@
 	# because Caddy's on-demand ask cannot send custom headers. It answers
 	# 200 ONLY for verified tenant domains (never for arbitrary hosts).
 	on_demand_tls {
-		ask https://api.ezpos.com/api/internal/tls/ask?token={$TLS_ASK_TOKEN}
+		ask {$EZPOS_API_ORIGIN:https://api.ezpos.com}/api/internal/tls/ask?token={$TLS_ASK_TOKEN}
 	}
 }
 
@@ -25,15 +25,15 @@
 # Platform hosts (existing services, unchanged upstreams)
 # ---------------------------------------------------------------------------
 
-ezpos.com, www.ezpos.com {
+{$EZPOS_SITE_ORIGIN:ezpos.com, www.ezpos.com} {
 	reverse_proxy website:3001
 }
 
-api.ezpos.com {
+{$EZPOS_API_ORIGIN:api.ezpos.com} {
 	reverse_proxy backend:3000
 }
 
-app.ezpos.com {
+{$EZPOS_POS_ORIGIN:app.ezpos.com} {
 	reverse_proxy pos:80
 }
 

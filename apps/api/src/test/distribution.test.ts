@@ -52,4 +52,16 @@ test("source, compiled and installed APIs publish only the bridge ZIP", async (t
     assert.equal((await fetch(url + "other.zip")).status, 404);
   }
   assert.equal((await fetch(origin + "/empty/" + zip)).status, 404);
+  const previous = process.env.EZPOS_CUSTOMER_BRIDGE;
+  try {
+    for (const value of ["0","", "true"]) {
+      process.env.EZPOS_CUSTOMER_BRIDGE = value;
+      assert.equal((await fetch(origin + "/compiled/" + zip)).status, 404);
+    }
+    process.env.EZPOS_CUSTOMER_BRIDGE = "1";
+    assert.equal((await fetch(origin + "/compiled/" + zip)).status, 200);
+  } finally {
+    if (previous === undefined) delete process.env.EZPOS_CUSTOMER_BRIDGE;
+    else process.env.EZPOS_CUSTOMER_BRIDGE = previous;
+  }
 });

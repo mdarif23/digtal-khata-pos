@@ -89,6 +89,24 @@ $("save").onclick=async()=>{
   } finally { busy(false); }
 };
 pilot.info().then(info=>{
+  if(info.customerOrigin) {
+    $("edition").textContent="WINDOWS";
+    $("intro").textContent="Use your ezPos account on this PC. After signing in, open a shift under Register to start selling.";
+    $("assignment").textContent=info.target
+      ? "This PC is paired. Resume your session or enter your email and password."
+      : "In web POS, open Settings → Hardware → Device access. Choose a dedicated terminal and issue a PC code. Enter the three IDs and the code shown there.";
+    form.elements.origin.value=info.customerOrigin;
+    form.elements.origin.readOnly=true;
+    if(info.customerOrigin.endsWith(".invalid")) {
+      $("edition").textContent="WINDOWS PREVIEW";
+      $("assignment").textContent="This offline preview cannot sign in. Wait for the signed installer from ezPos.";
+      $("state").textContent="Preview only · v"+info.version;
+      form.querySelectorAll("input,button,select").forEach(control=>control.disabled=true);
+      return;
+    }
+    form.elements.code.required=!info.target;
+    if(info.target) form.elements.code.closest("label").hidden=true;
+  }
   $("state").textContent="Local storage ready · v"+info.version;
   $("queue").textContent=info.pending+" pending · "+info.confirmed+" saved receipts"
     +(info.reserved ? " · "+info.reserved+" reserved" : "")

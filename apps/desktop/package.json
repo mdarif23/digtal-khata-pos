@@ -13,7 +13,8 @@
     "test": "npm run compile && node --test test/*.test.cjs",
     "start": "electron .",
     "installer": "npm run build && electron-builder --win nsis --x64 --publish never",
-    "installer:rc": "node scripts/check-nsis.mjs && npm run installer --"
+    "installer:rc": "node scripts/check-nsis.mjs && npm run installer --",
+    "installer:customer": "node scripts/customer-installer.cjs"
   },
   "devDependencies": {
     "@ezpos/pos-core": "file:../../packages/pos-core",

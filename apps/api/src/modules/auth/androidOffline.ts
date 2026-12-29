@@ -69,7 +69,7 @@ async function authorized(
 ) {
   const s = platform === "windows" ? await windowsTill(header, permissions) : await till(header, ...permissions);
   if (!(await hasOfflineSchema()))
-    throw new ForbiddenError("Use the original pilot cloud server.");
+    throw new ForbiddenError("Reconnect to the original checkout server and check offline access.");
   return s;
 }
 const stockMismatch = () =>
@@ -184,7 +184,7 @@ export async function reserve(header: string | undefined, input: unknown, platfo
   if (new Set(ids).size !== ids.length)
     throw new BadRequestError("Combine duplicate variants.");
   if (platform === "windows" && !req.pricingVersion)
-    throw new BadRequestError("Update the Windows pilot.");
+    throw new BadRequestError("Update the Windows app before reserving stock.");
   const priced = req.pricingVersion ? await priceReservation(s, req) : await quote(header, {
     shiftId: req.shiftId,
     customerId: null,

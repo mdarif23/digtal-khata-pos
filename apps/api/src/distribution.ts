@@ -19,6 +19,8 @@ export function bridgeDownloads(appUrl: string): RequestHandler {
   const zip = "ezpos-bridge-win64.zip";
   return (req, res, next) => {
     if (req.path !== "/" + zip || (req.method !== "GET" && req.method !== "HEAD")) return next();
+    if (process.env.EZPOS_CUSTOMER_BRIDGE !== undefined && process.env.EZPOS_CUSTOMER_BRIDGE !== "1")
+      return next();
     const send = (dir: string): void => {
       res.sendFile(zip, { root: dir, headers: { "Cache-Control": "no-cache" } }, (err) => {
         if (!err) return;

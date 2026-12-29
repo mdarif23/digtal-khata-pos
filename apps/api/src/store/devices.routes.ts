@@ -14,6 +14,7 @@ import { sendSafeError } from "../utils/safeError.js";
 import { activateStation, activeServer, activateServer, checkTarget, eligible, event, issue, ticket, transaction } from "./enrollment.js";
 import { digestGrants, onlineManager } from "./access.js";
 import { contactCloud, storeIdentity } from "./runtime.js";
+import { hasOfflineSchema } from "../modules/auth/androidCheckout.js";
 
 const router = express.Router();
 const id = z.number().int().positive();
@@ -37,8 +38,55 @@ function handle(fn: (req: Request, res: Response) => Promise<unknown>) {
 router.get("/api/devices", ...manage, handle(async req => {
   const current = await transaction(c => activeServer(c, scope(req)));
   return { ...scope(req), profile: env.runtime, enrollmentEnabled: env.enrollmentEnabled,
+    installedCheckout: env.nativeEnrollmentEnabled && env.windowsPilot && env.androidCheckout,
+    offlineApprovals: req.membership?.roleSlug === "owner" && env.windowsOffline &&
+      env.androidOffline && await hasOfflineSchema(),
     server: current ? { id: current.id, generation: current.server_generation,
       status: current.status, expiresAt: current.credential_expires_at } : null };
+}));
+
+// Only the shop owner can delegate offline cash. Resolve both the cashier
+// and the installation from a live paired shift, never from browser input.
+router.post("/api/devices/offline-access", ...manage, handle(async req => {
+  if (req.membership?.roleSlug !== "owner" || !env.windowsOffline || !env.androidOffline ||
+      !await hasOfflineSchema()) throw new ForbiddenError("Owner access and installed offline checkout required.");
+  const input = z.discriminatedUnion("action", [
+    z.object({ action: z.literal("check"), terminalId: id }).strict(),
+    z.object({ action: z.enum(["allow", "stop"]), terminalId: id, shiftId: id }).strict(),
+  ]).parse(req.body);
+  const branch = scope(req);
+  const actor = req.user!.id;
+  return transaction(async c => {
+    await eligible(c, branch, actor, true);
+    const { rows: [till] } = await c.query(`SELECT s.id, s.user_id,
+        split_part(t.station_hash, ':', 2)::uuid AS installation, t.station_expires_at
+      FROM pos_terminals t JOIN register_sessions s ON s.business_id=t.business_id AND s.terminal_id=t.id
+      JOIN businesses b ON b.id=t.business_id
+      WHERE t.business_id=$1 AND t.location_id=$2 AND t.id=$3 AND s.status='open'
+        AND t.status='active' AND NOT t.is_sync_agent AND t.station_expires_at>now()
+        AND t.station_hash LIKE 'installed:%' AND b.currency='BDT' FOR UPDATE OF s,t`,
+      [branch.businessId, branch.locationId, input.terminalId]);
+    if (!till || (input.action !== "check" && input.shiftId !== till.id))
+      throw new ConflictError("Check the assigned Windows or Android till and its open BDT shift.");
+    const ids = [branch.businessId, branch.locationId, input.terminalId, till.user_id, till.installation];
+    if (input.action === "allow") {
+      await eligible(c, branch, till.user_id, false);
+      await c.query(`INSERT INTO android_offline_approvals
+        (business_id,location_id,terminal_id,user_id,installation_id,approved_by,valid_until)
+        VALUES ($1,$2,$3,$4,$5,$6,least(now()+interval '4 hours',$7::timestamptz))
+        ON CONFLICT (business_id,location_id,terminal_id,user_id,installation_id) DO UPDATE
+        SET approved_by=excluded.approved_by, valid_until=excluded.valid_until`, [...ids,actor,till.station_expires_at]);
+    } else if (input.action === "stop") {
+      await c.query(`DELETE FROM android_offline_approvals WHERE business_id=$1 AND location_id=$2
+        AND terminal_id=$3 AND user_id=$4 AND installation_id=$5`,ids);
+    }
+    if (input.action !== "check")
+      await event(c, branch, actor, "offline." + input.action, input.terminalId, till.id);
+    const { rows: [permit] } = await c.query(`SELECT valid_until FROM android_offline_approvals
+      WHERE business_id=$1 AND location_id=$2 AND terminal_id=$3 AND user_id=$4
+        AND installation_id=$5 AND valid_until>now()`,ids);
+    return { terminalId: input.terminalId, shiftId: till.id, cashierId: till.user_id, expires: permit?.valid_until ?? null };
+  });
 }));
 
 router.post("/api/devices/issue", ...manage, handle(async req => {

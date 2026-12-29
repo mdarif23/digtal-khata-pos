@@ -10,7 +10,7 @@ import { session } from "./session/device";
 import { Unreachable, request, server } from "./session/transport";
 import { openRegister } from "./register/openRegister";
 
-export { Rejected, server } from "./session/transport";
+export { customer, Rejected, server } from "./session/transport";
 export { signOut } from "./session/device";
 
 export type Branch = {

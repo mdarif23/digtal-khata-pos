@@ -11,8 +11,8 @@ export { login, validOrigin, receiptPaperSensor, type ReceiptPaperSensor } from 
 export class Register {
   private readonly session: RegisterSession;
   private busy = false;
-  constructor(folder: string, readonly db: Journal, startup?: AbortSignal) {
-    this.session = new RegisterSession(folder, db, startup);
+  constructor(folder: string, readonly db: Journal, startup?: AbortSignal, customerOrigin?: string) {
+    this.session = new RegisterSession(folder, db, startup, customerOrigin);
   }
 
   get ready() { return this.session.ready; }

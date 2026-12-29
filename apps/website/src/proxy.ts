@@ -1,10 +1,10 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { downloadPreview } from "./lib/download-preview";
+import { downloadPage } from "./lib/downloads";
 export function proxy(req: NextRequest) {
   // Return the status before React can start streaming a 200 response.
   const download = /^\/download\/?$/.test(req.nextUrl.pathname);
   const previewHeaders = { "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow" };
-  if (download && !downloadPreview(req.headers.get("host"))) {
+  if (download && !downloadPage(req.headers.get("host"))) {
     return new NextResponse("Not found", { status: 404, headers: previewHeaders });
   }
   const lang = req.nextUrl.searchParams.get("lang");

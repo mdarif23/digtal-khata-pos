@@ -5,9 +5,9 @@
 <main>
 <aside>
   <div class="brand"><img src="__EZPOS_MARK__" width="42" height="42" alt="">ezPos</div>
-  <div class="intro"><small>WINDOWS PILOT</small>
+  <div class="intro"><small id="edition">WINDOWS PILOT</small>
     <h1>Open your<br>register</h1>
-    <p>Connect to the assigned cloud or shop server for cash sales. Open your shift under Register before taking payment.</p>
+    <p id="intro">Connect to the assigned cloud or shop server for cash sales. Open your shift under Register before taking payment.</p>
   </div>
   <section><div id="state" role="status">Checking protected storage… First setup can take up to 20 seconds.</div>
     <div id="queue"></div>
@@ -17,7 +17,7 @@
 </aside>
 <form>
   <h2>Sign in to this counter</h2>
-  <p>Use the server and counter assigned by your manager.</p>
+  <p id="assignment">Use the server and counter assigned by your manager.</p>
   <button id="resume" type="button" hidden>Resume protected session</button>
   <label>Server address<input name="origin" type="url" placeholder="https://shop.example.com" required></label>
   <div class="row">

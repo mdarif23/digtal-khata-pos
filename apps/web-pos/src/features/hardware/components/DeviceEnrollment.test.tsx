@@ -4,14 +4,40 @@ import { beforeEach, expect, it, vi } from "vitest";
 import api, { publicApi } from "@/api/axios";
 import { DeviceEnrollment } from "./DeviceEnrollment";
 import { StoreAccess } from "./StoreAccess";
+import { OfflineAccess, SeparateShifts } from "./InstalledAccess";
 
 vi.mock("@/api/axios", () => ({
-  default: {get:vi.fn(),post:vi.fn()},
+  default: {get:vi.fn(),post:vi.fn(),patch:vi.fn()},
   publicApi: {get:vi.fn(),post:vi.fn()},
   getBoundTerminalId: () => null,
 }));
 
 beforeEach(() => vi.resetAllMocks());
+
+it("enables separate shifts only after the shop setting saves", async () => {
+  const user = userEvent.setup();
+  vi.mocked(api.get).mockResolvedValueOnce({data:{data:{allowMultipleDrawerSessions:false}}});
+  vi.mocked(api.patch).mockResolvedValueOnce({data:{data:{allowMultipleDrawerSessions:true}}});
+  render(<SeparateShifts/>);
+  const toggle = screen.getByRole("switch");
+  await waitFor(() => expect(toggle).toBeEnabled());
+  await user.click(toggle);
+  expect(api.patch).toHaveBeenCalledExactlyOnceWith("/pos-settings",{allowMultipleDrawerSessions:true});
+  await waitFor(() => expect(toggle).toBeChecked());
+});
+
+it("ties offline approval to the inspected shift and drops it on a failed check", async () => {
+  const user = userEvent.setup();
+  const info = {terminalId:3,shiftId:17,cashierId:2,expires:null};
+  vi.mocked(api.post).mockResolvedValueOnce({data:{data:info}}).mockRejectedValueOnce(new Error());
+  render(<OfflineAccess terminalId={3}/>);
+  expect(api.post).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button",{name:"Check offline cash access"}));
+  await user.click(await screen.findByRole("button",{name:/Allow offline cash/}));
+  expect(api.post).toHaveBeenLastCalledWith("/devices/offline-access",{terminalId:3,shiftId:17,action:"allow"});
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not confirm");
+  expect(screen.queryByText(/Allow offline cash/)).toBeNull();
+});
 
 it("keeps sign-in unavailable when the store needs recovery", async () => {
   vi.mocked(publicApi.get).mockResolvedValueOnce({data:{profile:"store",ready:false}});

@@ -26,7 +26,9 @@ afterEach(() => {
 });
 
 it("keeps the sale screen available if the browser denies storage", () => {
-  vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("storage denied"); });
+  // Some Node versions use the test setup's in-memory Storage implementation.
+  vi.spyOn(Object.hasOwn(localStorage, "getItem") ? localStorage : Object.getPrototypeOf(localStorage), "getItem")
+    .mockImplementation(() => { throw new Error("storage denied"); });
   render(<ReceiptPaperControl />);
   expect(screen.getByRole("alert").textContent).toContain("browser storage");
   expect(api.post).not.toHaveBeenCalled();
